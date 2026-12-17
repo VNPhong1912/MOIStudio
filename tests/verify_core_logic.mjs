@@ -11,7 +11,8 @@ import {
   resetOrDeleteActionLabel,
   savePolarityOverride,
   resetPolarityOverride,
-  createCustomActionLabel
+  createCustomActionLabel,
+  toggleLanguageInOrder
 } from '../js/core/labelRegistry.js';
 import {
   createProject,
@@ -190,6 +191,41 @@ test('Create and compile user-created Custom Action Label', () => {
   });
   const compiled = compileStepContent(step, proj);
   assert.equal(compiled.instructionsByLang.vi, 'Bơm đều kem tản nhiệt (TG-7783) lên lưng chip U1.');
+});
+
+// 7. Meanee-Style Ordered Language Toggle ("First toggled ON is written first") & Smart Doc No
+test('Meanee-style ordered language toggle writes first-enabled language first', () => {
+  const demo = buildDemoPthLineProject();
+  const step1 = demo.stations[1].steps[0]; // HI1 Step 1
+
+  let order = [];
+  order = toggleLanguageInOrder(order, 'zh'); // 1st: Chinese
+  order = toggleLanguageInOrder(order, 'vi'); // 2nd: Vietnamese
+  assert.deepEqual(order, ['zh', 'vi']);
+
+  demo.meta.langOrder = order;
+  const compiled = compileStepContent(step1, demo);
+  assert.equal(compiled.lines.length, 2);
+  assert.equal(compiled.lines[0].lang, 'zh');
+  assert.equal(compiled.lines[1].lang, 'vi');
+
+  // Toggle 'zh' OFF, then 'en' ON -> ['vi', 'en']
+  order = toggleLanguageInOrder(order, 'zh');
+  order = toggleLanguageInOrder(order, 'en');
+  assert.deepEqual(order, ['vi', 'en']);
+  demo.meta.langOrder = order;
+  const compiled2 = compileStepContent(step1, demo);
+  assert.equal(compiled2.lines[0].lang, 'vi');
+  assert.equal(compiled2.lines[1].lang, 'en');
+
+  // Smart Doc No check
+  demo.meta.docNoPrefix = 'WI-240W-001';
+  const pagesExact = solveStationPages(demo.stations[1], demo);
+  assert.equal(pagesExact[0].header.docNo, 'WI-240W-001');
+
+  demo.meta.docNoPrefix = 'MOI-';
+  const pagesPrefix = solveStationPages(demo.stations[1], demo);
+  assert.equal(pagesPrefix[0].header.docNo, 'MOI-HI1');
 });
 
 console.log(`\nALL ${passed} UPDATED CORE SUITES PASSED CLEANLY!`);

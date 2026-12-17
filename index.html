@@ -3,248 +3,296 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MOIStudio — CAD Obsidian Edition</title>
+  <title>MOIStudio — Precision MOI Authoring Studio</title>
   <link rel="stylesheet" href="css/studio.css" />
 </head>
 <body>
-  <!-- ================= TOP CAD COMMAND BAR (48px) ================= -->
-  <header class="topbar">
-    <div class="top-left">
-      <div class="brand-pill">
-        <span class="brand-badge">MOI</span>
-        <span class="brand-name">MOIStudio</span>
-      </div>
+  <!-- ================= TOP SINGLE-LINE TITLE + EXCEL SHEET FLOW RIBBON ================= -->
+  <header class="top-ribbon">
+    <div class="brand-cluster">
+      <div class="brand-mark">MOI</div>
+      <span class="brand-text">MOIStudio</span>
+    </div>
 
-      <div class="meta-capsule" title="Mã Model & Thành phẩm">
-        <span>MODEL</span>
+    <!-- Title Block: Model · FG P/N · Doc No -->
+    <div class="title-meta-bar">
+      <div class="meta-seg">
+        <label for="metaModel">MODEL</label>
         <input id="metaModel" type="text" placeholder="Model..." />
-        <span style="opacity:0.4;">|</span>
-        <span>FG</span>
+      </div>
+      <div class="meta-seg">
+        <label for="metaFgPn">FG P/N</label>
         <input id="metaFgPn" type="text" placeholder="900-..." />
       </div>
-
-      <div class="divider-v"></div>
-
-      <!-- Horizontal CAD Station Tabs -->
-      <div id="stationTabs" class="station-tabs-wrap"></div>
-
-      <div class="st-quick-add">
-        <input id="newStationInput" type="text" placeholder="+ Công đoạn (HI1...)" />
-        <button id="btnAddStation" class="icon-action" type="button" title="Thêm công đoạn" style="color:var(--accent);">+</button>
+      <div class="meta-seg">
+        <label for="metaDocNo">DOC NO</label>
+        <input id="metaDocNo" class="doc-input" type="text" placeholder="MOI-" title="Nếu kết thúc bằng dấu '-' (VD: MOI-) sẽ tự nối thêm mã công đoạn (MOI-A1)" />
       </div>
     </div>
 
-    <div class="top-right">
-      <select id="metaLangMode" class="select-pill" title="Chế độ ngôn ngữ xuất trên tờ MOI"></select>
+    <!-- Unbroken Single-Line Excel-Sheet Process Flow Track (A1 -> A2 -> A3 -> ...) -->
+    <div class="sheet-flow-region">
+      <button id="btnScrollSheetsLeft" class="sheet-scroll-btn" type="button" title="Cuộn thanh lưu trình sang trái">
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+      </button>
 
-      <button id="btnOpenLibrary" class="btn btn-library" type="button">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <div id="excelSheetTrack" class="excel-sheet-track" role="tablist" aria-label="Lưu trình công đoạn"></div>
+
+      <div class="sheet-add-box" title="Gõ mã công đoạn mới (VD: A2, HI2, VI1) rồi nhấn Enter">
+        <input id="newStationInput" type="text" placeholder="+ Trạm (A2...)" />
+        <button id="btnAddStation" class="micro-btn" type="button" style="color:var(--accent-bright); font-size:13px;">+</button>
+      </div>
+
+      <button id="btnScrollSheetsRight" class="sheet-scroll-btn" type="button" title="Cuộn thanh lưu trình sang phải">
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+      </button>
+    </div>
+
+    <!-- Right Studio Actions -->
+    <div class="ribbon-actions">
+      <button id="btnOpenLibrary" class="btn btn-lib-glow" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
           <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
         </svg>
-        <span>Thư viện (VI·ZH·EN)</span>
+        <span>Thư viện</span>
       </button>
 
-      <div class="divider-v"></div>
+      <button id="btnProjectMenu" class="btn" type="button">
+        <span>Dự án</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+      </button>
 
-      <button id="btnDemoProject" class="btn btn-ghost btn-sm" type="button" title="Nạp dữ liệu mẫu PTH + Lắp ráp">Mẫu</button>
-      <button id="btnBlankProject" class="btn btn-ghost btn-sm" type="button" title="Tạo dự án trắng mới">Trống</button>
-      <button id="btnExportJson" class="btn btn-ghost btn-sm" type="button" title="Lưu dự án ra file JSON">Lưu JSON</button>
-      <button id="btnImportJson" class="btn btn-ghost btn-sm" type="button" title="Mở file JSON dự án">Mở JSON</button>
+      <div id="projectDropdown" class="dropdown-menu" hidden>
+        <button id="btnDemoProject" class="dropdown-item" type="button"><span>Nạp dây chuyền mẫu</span><small style="color:var(--text-dim);">4 trạm</small></button>
+        <button id="btnBlankProject" class="dropdown-item" type="button"><span>Tạo dự án trắng mới</span></button>
+        <div style="height:1px; background:var(--border-hairline); margin:3px 0;"></div>
+        <button id="btnExportJson" class="dropdown-item" type="button"><span>Lưu dự án (.json)</span></button>
+        <button id="btnImportJson" class="dropdown-item" type="button"><span>Mở dự án (.json)</span></button>
+        <div style="height:1px; background:var(--border-hairline); margin:3px 0;"></div>
+        <button id="btnPrintPdf" class="dropdown-item" type="button"><span>In / Xuất PDF khổ B4</span></button>
+        <button id="btnToggleTheme" class="dropdown-item" type="button"><span>Đổi nền Sáng / Tối</span></button>
+      </div>
       <input id="fileImportJson" type="file" accept=".json" hidden />
 
-      <button id="btnPrintPdf" class="btn btn-sm" type="button" title="In hoặc lưu PDF khổ B4 ngang">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <polyline points="6 9 6 2 18 2 18 9"></polyline>
-          <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
-          <rect x="6" y="14" width="12" height="8"></rect>
-        </svg>
-        <span>PDF B4</span>
-      </button>
-
-      <button id="btnExportXlsx" class="btn btn-accent" type="button">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <button id="btnExportXlsx" class="btn btn-cta" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
           <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
           <polyline points="7 10 12 15 17 10"></polyline>
           <line x1="12" y1="15" x2="12" y2="3"></line>
         </svg>
         <span>Xuất .xlsx</span>
       </button>
-
-      <button id="btnToggleInspector" class="btn btn-ghost btn-sm" type="button" title="Đóng / Mở bảng thuộc tính bên phải">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15" aria-hidden="true">
-          <rect x="3" y="3" width="18" height="18" rx="2"></rect>
-          <line x1="15" y1="3" x2="15" y2="21"></line>
-        </svg>
-      </button>
     </div>
   </header>
 
-  <!-- ================= MAIN CAD WORKSPACE ================= -->
-  <main id="workspaceRoot" class="workspace">
-    <!-- LEFT DOCK: STATION CONFIG + PHOTO DROPZONE + STEP / P.X.Y TREE -->
-    <aside class="dock-left">
-      <div id="stationConfigBlock" class="dock-block"></div>
+  <!-- ================= MAIN 2-ZONE STUDIO BODY ================= -->
+  <main class="studio-body">
+    <!-- LEFT / CENTER EXPANSIVE MOI SHEET VIEWPORT (Direct-on-Sheet WYSIWYG Annotation!) -->
+    <section class="drafting-stage-wrap">
+      <div id="draftingStage" class="drafting-scroll"></div>
 
-      <div class="dock-block">
-        <div id="photoDropzone" class="dropzone">
-          <div class="dropzone-title">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15" style="color:var(--accent);" aria-hidden="true">
+      <!-- Floating Direct-on-Sheet Tool & Zoom Pill -->
+      <div class="stage-floating-hud">
+        <button class="hud-tool active" data-sheet-tool="SELECT" type="button" title="Chọn ô hoặc ảnh trên tờ MOI">Chọn</button>
+        <button class="hud-tool" data-sheet-tool="REGION_BOX" type="button" title="Kéo khoanh trực tiếp vị trí trên ảnh tờ MOI">Khoanh vị trí</button>
+        <button class="hud-tool" data-sheet-tool="SEQ_PIN" type="button" title="Chấm số thứ tự ①→②→③ trực tiếp lên ảnh tờ MOI">Thứ tự ①②③</button>
+        <button class="hud-tool" data-sheet-tool="LOUPE" type="button" title="Click tạo kính lúp phóng đại ngay trên ảnh tờ MOI">Kính lúp</button>
+        <button class="hud-tool" data-sheet-tool="OK_TAG" type="button">OK</button>
+        <button class="hud-tool" data-sheet-tool="NG_TAG" type="button">NG</button>
+        <span class="hud-sep"></span>
+        <button id="btnUndoAnnot" class="hud-tool" type="button" title="Hoàn tác dấu vừa vẽ trên ảnh đang chọn">↶</button>
+        <button id="btnClearAnnot" class="hud-tool" type="button" title="Xóa toàn bộ dấu trên ảnh đang chọn">✕</button>
+        <span class="hud-sep"></span>
+        <button id="btnZoomOut" class="hud-tool" type="button">−</button>
+        <span id="zoomReadout" style="font-family:var(--font-mono); font-size:11.5px; min-width:38px; text-align:center;">94%</span>
+        <button id="btnZoomIn" class="hud-tool" type="button">+</button>
+      </div>
+    </section>
+
+    <!-- SINGLE UNIFIED RIGHT CONTROL PANEL -->
+    <aside class="right-control-dock">
+      <!-- Meanee-Style Ordered Language Selector ("Bật trước viết trước") -->
+      <div class="lang-order-strip">
+        <div class="lang-strip-top">
+          <span class="lang-strip-label">Ngôn ngữ (Bật trước viết trước)</span>
+          <div style="display:inline-flex; align-items:center; gap:6px;">
+            <span id="langTrailText" class="lang-trail-readout">Việt ➔ Trung ➔ Anh</span>
+            <button id="btnResetLangOrder" class="micro-btn" type="button" title="Đặt lại mặc định Việt -> Trung -> Anh">↺</button>
+          </div>
+        </div>
+        <div id="meaneeLangBar" class="meanee-lang-pills"></div>
+      </div>
+
+      <!-- SECTION 1: CÔNG ĐOẠN -->
+      <section class="major-section">
+        <div class="major-section-header">
+          <span class="major-title">Công đoạn</span>
+          <div style="display:inline-flex; align-items:center; gap:3px;">
+            <button id="btnMoveStLeft" class="micro-btn" type="button" title="Dời công đoạn lên trước trong lưu trình">◀ Trước</button>
+            <button id="btnMoveStRight" class="micro-btn" type="button" title="Dời công đoạn ra sau trong lưu trình">Sau ▶</button>
+            <button id="btnDeleteStation" class="micro-btn" type="button" style="color:var(--danger);" title="Xóa công đoạn này">Xóa</button>
+          </div>
+        </div>
+
+        <div class="ctrl-grid-3">
+          <div class="field">
+            <label for="editStCode">Mã Sheet</label>
+            <input id="editStCode" type="text" style="font-family:var(--font-mono); font-weight:800; color:var(--accent-bright);" />
+          </div>
+          <div class="field" style="grid-column: span 2;">
+            <label for="editStFamily">Nhóm quy trình</label>
+            <select id="editStFamily"></select>
+          </div>
+        </div>
+
+        <div class="ctrl-grid-3">
+          <div class="field" style="grid-column: span 1;">
+            <label for="editStHc">Nhân lực (HC)</label>
+            <input id="editStHc" type="number" min="1" step="1" />
+          </div>
+          <div class="field" style="grid-column: span 1;">
+            <label for="editStCtManual">C.T. Trạm (s)</label>
+            <input id="editStCtManual" type="number" min="0" step="0.1" placeholder="Tự cộng" />
+          </div>
+          <div class="field" style="grid-column: span 1;">
+            <label for="metaBadgeMode">Nhãn ảnh đơn</label>
+            <select id="metaBadgeMode">
+              <option value="STEP_ONLY">Chỉ Step</option>
+              <option value="ALWAYS_PXY">Luôn P.X.1</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field full">
+          <label for="editStTitleVi">Tên mô tả công đoạn</label>
+          <input id="editStTitleVi" type="text" placeholder="Mô tả công đoạn..." />
+        </div>
+      </section>
+
+      <!-- SECTION 2: NỘI DUNG CÔNG ĐOẠN -->
+      <section class="major-section" style="border-bottom:none; flex:1;">
+        <div class="major-section-header">
+          <span class="major-title">Nội dung công đoạn</span>
+          <span id="stepCountSummary" style="font-size:11px; color:var(--text-muted); font-family:var(--font-mono);">0 bước</span>
+        </div>
+
+        <!-- Clean Upload Bar -->
+        <div id="photoDropzone" class="upload-bar">
+          <div style="display:flex; align-items:center; gap:9px;">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.1" style="color:var(--accent-bright); flex-shrink:0;">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
               <polyline points="17 8 12 3 7 8"></polyline>
               <line x1="12" y1="3" x2="12" y2="15"></line>
             </svg>
-            <span>Thả hoặc chọn ảnh vào Trạm</span>
+            <div>
+              <div style="font-weight:700; font-size:12px;">Thả hoặc chọn ảnh vào công đoạn</div>
+              <div style="font-size:10.5px; color:var(--text-muted);">Ảnh hiện thẳng lên tờ MOI lớn · Tự gắn Step &amp; Label</div>
+            </div>
           </div>
-          <div class="dropzone-sub">Tự động xếp Step &amp; gọi văn bản theo Label</div>
+          <span style="font-size:11px; font-weight:700; color:var(--accent-bright);">+ Ảnh</span>
         </div>
         <input id="fileUploadPhotos" type="file" accept="image/*" multiple hidden />
         <input id="fileSubPhoto" type="file" accept="image/*" multiple hidden />
-      </div>
 
-      <div id="stepTree" class="step-tree"></div>
-    </aside>
+        <!-- Text-Only Compact Step & P.X.Y Switcher (NO small thumbnail images!) -->
+        <div id="stepLayerList" class="step-layer-list"></div>
 
-    <!-- CENTER DRAFTING STAGE: CRISP WHITE B4 MOI SHEET -->
-    <section id="draftingStage" class="drafting-viewport"></section>
-
-    <!-- FLOATING BOTTOM HUD -->
-    <div class="viewport-hud">
-      <button id="btnZoomOut" class="icon-action" type="button" style="color:#fff;">−</button>
-      <span id="zoomReadout" style="font-family:var(--font-mono); min-width:42px; text-align:center;">92%</span>
-      <button id="btnZoomIn" class="icon-action" type="button" style="color:#fff;">+</button>
-      <span style="opacity:0.3;">|</span>
-      <select id="metaBadgeMode" style="background:transparent; color:#e2e8f0; border:none; font-size:11.5px; cursor:pointer; outline:none;">
-        <option value="STEP_ONLY" style="color:#000;">Nhãn: Chỉ Step (≥2 ảnh mới P.X.Y)</option>
-        <option value="ALWAYS_PXY" style="color:#000;">Nhãn: Luôn gắn P.X.1</option>
-      </select>
-      <span style="opacity:0.3;">|</span>
-      <button id="btnToggleTheme" class="icon-action" type="button" style="color:#94a3b8;" title="Đổi nền Obsidian Dark / Sáng">Dark/Light</button>
-    </div>
-
-    <!-- RIGHT FOCUSED P.X.Y INSPECTOR & PCB ANNOTATOR -->
-    <aside id="dockRight" class="dock-right">
-      <div id="inspectorEmpty" style="padding:28px 18px; color:var(--text-muted); text-align:center;" hidden>
-        Chọn hoặc tải ảnh lên công đoạn để gắn Label và đánh dấu vị trí thao tác.
-      </div>
-
-      <div id="inspectorContent" class="inspector-scroll">
-        <!-- 1. Action Label Card -->
-        <div class="insp-card">
-          <div class="insp-title">
-            <span>LABEL THAO TÁC (<strong id="inspBadgeLabel" style="color:var(--accent); font-family:var(--font-mono);">P.1.1</strong>)</span>
-            <button id="btnEditThisInLib" class="icon-action" type="button" style="color:var(--accent);">Sửa trong Thư viện ↗</button>
+        <!-- Focused Editor for Active Step / P.X.Y -->
+        <div id="activeSubEditor" class="active-sub-editor" hidden>
+          <div style="display:flex; align-items:center; justify-content:space-between;">
+            <div style="font-size:11.5px; font-weight:800;">
+              Đang chỉnh: <span id="inspBadgeLabel" style="color:var(--accent-bright); font-family:var(--font-mono);">Step 1</span>
+            </div>
+            <button id="btnEditThisInLib" class="micro-btn" type="button" style="color:var(--accent-bright);">Mở mẫu Thư viện ↗</button>
           </div>
-          <div class="form-grid">
-            <div class="form-field full">
+
+          <div class="ctrl-grid">
+            <div class="field full">
+              <label for="selectActionLabel">Label thao tác</label>
               <select id="selectActionLabel"></select>
             </div>
-            <div id="subRoleWrap" class="form-field full" hidden>
-              <label for="selectSubRole">Quan hệ của ảnh con trong Step</label>
+            <div id="subRoleWrap" class="field full" hidden>
+              <label for="selectSubRole">Quan hệ ảnh cấp nhỏ trong Step</label>
               <select id="selectSubRole"></select>
             </div>
-          </div>
-        </div>
-
-        <!-- 2. Interactive PCB / Photo Annotator Card -->
-        <div class="insp-card" style="padding:8px;">
-          <div class="insp-title" style="padding:0 2px;">
-            <span>KHOANH VỊ TRÍ TRÊN ẢNH</span>
-            <div>
-              <button id="btnUndoAnnot" class="icon-action" type="button" title="Hoàn tác dấu cuối">Hoàn tác</button>
-              <button id="btnClearAnnot" class="icon-action" type="button" title="Xóa hết dấu trên ảnh">Xóa dấu</button>
-            </div>
-          </div>
-          <div class="annotator-box">
-            <div id="annotToolbar" class="annot-toolbar">
-              <button class="tool-pill active" data-tool="REGION_BOX" type="button">Khoanh Vị trí</button>
-              <button class="tool-pill" data-tool="SEQ_PIN" type="button">Thứ tự ①②③</button>
-              <button class="tool-pill" data-tool="LOUPE" type="button">Kính lúp</button>
-              <button class="tool-pill" data-tool="OK_TAG" type="button">OK</button>
-              <button class="tool-pill" data-tool="NG_TAG" type="button">NG</button>
-            </div>
-            <canvas id="annotatorCanvas" width="640" height="410"></canvas>
-            <div id="inlineLocPopup" class="inline-loc-popup" hidden>
-              <div style="font-size:11px; font-weight:700; color:var(--accent);">Điền vị trí (VD: CN1, EC2):</div>
-              <input type="text" placeholder="Gõ vị trí rồi Enter..." />
-              <div style="display:flex; gap:6px; justify-content:flex-end;">
-                <button data-act="skip-loc" class="btn btn-sm" type="button">Bỏ qua</button>
-                <button data-act="apply-loc" class="btn btn-accent btn-sm" type="button">Gắn vị trí</button>
-              </div>
-            </div>
-          </div>
-          <div id="promptHintBanner" style="font-size:11px; color:var(--text-muted); margin-top:6px; padding:0 2px;"></div>
-        </div>
-
-        <!-- 3. Technical Variables Card -->
-        <div class="insp-card">
-          <div class="insp-title"><span>BIẾN SỐ KỸ THUẬT &amp; MÃ LIỆU</span></div>
-          <div class="form-grid">
-            <div class="form-field">
+            <div class="field">
               <label for="paramLocations">Vị trí (Location)</label>
-              <input id="paramLocations" type="text" placeholder="CN1, EC2" />
+              <input id="paramLocations" type="text" placeholder="CN1, EC2..." />
             </div>
-            <div class="form-field">
+            <div class="field">
               <label for="paramQty">Số lượng (Qty)</label>
               <input id="paramQty" type="number" min="1" step="1" />
             </div>
-            <div class="form-field">
+            <div class="field">
               <label for="paramPartCode">Mã liệu (BOM P/N)</label>
               <input id="paramPartCode" type="text" placeholder="97402-..." />
             </div>
-            <div class="form-field">
+            <div class="field">
               <label for="paramPartName">Tên liệu</label>
               <input id="paramPartName" type="text" placeholder="Tụ hóa..." />
             </div>
-            <div class="form-field">
+            <div class="field">
               <label for="paramPolarity">Chiều / Cực tính</label>
               <select id="paramPolarity"></select>
             </div>
-            <div class="form-field">
-              <label for="paramStepCt">C.T. Bước (giây)</label>
+            <div class="field">
+              <label for="paramStepCt">C.T. Bước (s)</label>
               <input id="paramStepCt" type="number" step="0.1" min="0" placeholder="Tự tính" />
             </div>
-            <div class="form-field">
+            <div class="field">
               <label for="paramToolName">Dụng cụ / Khuôn</label>
               <input id="paramToolName" type="text" placeholder="Tô vít điện..." />
             </div>
-            <div class="form-field">
+            <div class="field">
               <label for="paramToolSpec">Thông số / Lực</label>
               <input id="paramToolSpec" type="text" placeholder="1.8±0.2 kgf·cm" />
             </div>
           </div>
-        </div>
 
-        <!-- 4. Live MOI Cell Output & Override -->
-        <div class="insp-card">
-          <div class="insp-title">
-            <span>VĂN BẢN Ô MOI</span>
-            <div>
-              <button id="btnResetAutoText" class="icon-action" type="button" style="color:var(--amber);" hidden>↺ Theo Thư viện</button>
-              <button id="btnToggleManualEdit" class="icon-action" type="button">Sửa riêng ô này</button>
+          <div>
+            <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:4px;">
+              <span style="font-size:11px; font-weight:700; color:var(--text-muted);">Nội dung xuất trên ô MOI</span>
+              <div>
+                <button id="btnResetAutoText" class="micro-btn" type="button" style="color:var(--amber);" hidden>↺ Theo Thư viện</button>
+                <button id="btnToggleManualEdit" class="micro-btn" type="button">✎ Sửa riêng ô này</button>
+              </div>
             </div>
-          </div>
-          <div id="previewCompiledText" style="font-size:11.5px; line-height:1.42; color:var(--text-main);"></div>
-          <div id="manualEditWrap" class="form-grid" style="margin-top:8px;" hidden>
-            <div class="form-field full">
-              <label for="manualVi">Tiếng Việt (VI)</label>
-              <textarea id="manualVi" rows="2"></textarea>
-            </div>
-            <div class="form-field full">
-              <label for="manualZh">Tiếng Trung (ZH)</label>
-              <textarea id="manualZh" rows="2"></textarea>
-            </div>
-            <div class="form-field full">
-              <label for="manualEn">Tiếng Anh (EN)</label>
-              <textarea id="manualEn" rows="2"></textarea>
+            <div id="previewCompiledText" class="compiled-box"></div>
+            <div id="manualEditWrap" class="ctrl-grid" style="margin-top:7px;" hidden>
+              <div class="field full">
+                <label for="manualVi">Tiếng Việt (VI)</label>
+                <textarea id="manualVi" rows="2"></textarea>
+              </div>
+              <div class="field full">
+                <label for="manualZh">Tiếng Trung (ZH)</label>
+                <textarea id="manualZh" rows="2"></textarea>
+              </div>
+              <div class="field full">
+                <label for="manualEn">Tiếng Anh (EN)</label>
+                <textarea id="manualEn" rows="2"></textarea>
+              </div>
             </div>
           </div>
         </div>
-      </div>
+      </section>
     </aside>
   </main>
 
-  <!-- ================= DEDICATED STANDALONE LIBRARY WINDOW (<dialog>) ================= -->
+  <!-- Floating Screen-Space Location Input when boxing directly on large MOI sheet -->
+  <div id="sheetLocPopup" class="floating-sheet-loc-popup" hidden>
+    <div style="font-size:11.5px; font-weight:800; color:var(--accent-bright);">Gắn vị trí vừa khoanh (VD: CN1):</div>
+    <input id="sheetLocInput" type="text" placeholder="Nhập vị trí rồi Enter..." />
+    <div style="display:flex; justify-content:flex-end; gap:6px;">
+      <button id="btnSkipSheetLoc" class="btn btn-sm" type="button">Bỏ trống</button>
+      <button id="btnApplySheetLoc" class="btn btn-cta btn-sm" type="button">Gắn</button>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="studioToast" class="studio-toast" hidden></div>
+
+  <!-- Dedicated Standalone Trilingual Library Window -->
   <dialog id="libraryDialog" class="lib-window">
     <div id="libraryWindowMount" style="width:100%; height:100%;"></div>
   </dialog>

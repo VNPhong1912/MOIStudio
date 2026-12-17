@@ -4,6 +4,12 @@
  * and User-Editable Library Overrides & Custom Labels (preserving full system variable binding).
  */
 
+export const LANG_ITEMS = [
+  { code: 'vi', short: 'Việt', badge: 'VI', fullName: 'Tiếng Việt' },
+  { code: 'zh', short: 'Trung', badge: 'ZH', fullName: 'Tiếng Trung (简体)' },
+  { code: 'en', short: 'Anh', badge: 'EN', fullName: 'Tiếng Anh (EN)' }
+];
+
 export const LANG_MODES = {
   VI_ZH_EN: { id: 'VI_ZH_EN', label: 'Việt + Trung Giản thể + Anh', langs: ['vi', 'zh', 'en'] },
   VI_ZH:    { id: 'VI_ZH',    label: 'Việt + Trung Giản thể',       langs: ['vi', 'zh'] },
@@ -12,6 +18,44 @@ export const LANG_MODES = {
   ZH_ONLY:  { id: 'ZH_ONLY',  label: 'Chỉ Tiếng Trung (简体中文)',   langs: ['zh'] },
   EN_ONLY:  { id: 'EN_ONLY',  label: 'Chỉ Tiếng Anh (English)',     langs: ['en'] }
 };
+
+/**
+ * Resolve active ordered languages (Meanee-style: first toggled ON is written first).
+ */
+export function resolveActiveLangOrder(meta = {}) {
+  const valid = new Set(['vi', 'zh', 'en']);
+  if (Array.isArray(meta?.langOrder)) {
+    const seen = new Set();
+    const out = [];
+    for (const code of meta.langOrder) {
+      if (valid.has(code) && !seen.has(code)) {
+        seen.add(code);
+        out.push(code);
+      }
+    }
+    return out;
+  }
+  const legacyKey = meta?.langMode || 'VI_ZH_EN';
+  return [...(LANG_MODES[legacyKey]?.langs || ['vi', 'zh', 'en'])];
+}
+
+/**
+ * Toggle a language code inside `langOrder`:
+ * - If currently OFF -> append to end (written after previously enabled languages).
+ * - If currently ON -> turn OFF (remove from list; remaining languages shift rank up).
+ */
+export function toggleLanguageInOrder(currentOrder = [], langCode = 'vi') {
+  const clean = resolveActiveLangOrder({ langOrder: currentOrder });
+  const idx = clean.indexOf(langCode);
+  if (idx >= 0) {
+    clean.splice(idx, 1);
+    return clean;
+  }
+  if (['vi', 'zh', 'en'].includes(langCode)) {
+    clean.push(langCode);
+  }
+  return clean;
+}
 
 export const SYSTEM_VARIABLES = [
   {

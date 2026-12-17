@@ -97,7 +97,11 @@ export function solveStationPages(station, project, maxStepsPerPage = 10) {
       header: {
         modelName: project?.meta?.modelName || '-',
         fgPn: project?.meta?.fgPn || '-',
-        docNo: `${project?.meta?.docNoPrefix || 'MOI-'}${station.stationCode}`,
+        docNo: (() => {
+          const rawDoc = String(project?.meta?.docNoPrefix ?? 'MOI-').trim();
+          if (!rawDoc) return station.stationCode;
+          return /[-_/]$/.test(rawDoc) ? `${rawDoc}${station.stationCode}` : rawDoc;
+        })(),
         version: project?.meta?.version || 'A0',
         stationCode: station.stationCode,
         stationDesc: `${station.stationTitle?.vi || ''} / ${station.stationTitle?.zh || ''}`,

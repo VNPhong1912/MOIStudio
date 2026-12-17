@@ -35,6 +35,7 @@ export function createProject(overrides = {}) {
       version: 'A0',
       taktTimeSec: 18.0,
       langMode: 'VI_ZH_EN',
+      langOrder: ['vi', 'zh', 'en'],
       pageSize: 'B4_LANDSCAPE',
       singleImageBadgeMode: 'STEP_ONLY', // 'STEP_ONLY' | 'ALWAYS_PXY'
       updatedDate: today,

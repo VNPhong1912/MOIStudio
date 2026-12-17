@@ -9,7 +9,7 @@
  */
 
 import {
-  LANG_MODES,
+  resolveActiveLangOrder,
   getEffectivePolarityOptions,
   findActionLabelById
 } from './labelRegistry.js';
@@ -213,8 +213,7 @@ function fuseSubClausesForLang(step, lang = 'vi', libOrProject = null) {
  * Compile Step Trilingual Instructions (strictly clean text: zero "1. 2. 3." prefixes, zero red warnings).
  */
 export function compileStepContent(step, project) {
-  const langModeKey = project?.meta?.langMode || 'VI_ZH_EN';
-  const activeLangs = LANG_MODES[langModeKey]?.langs || ['vi', 'zh', 'en'];
+  const activeLangs = resolveActiveLangOrder(project?.meta);
 
   const instructionsByLang = {};
   for (const lang of ['vi', 'zh', 'en']) {

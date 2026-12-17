@@ -1,14 +1,17 @@
 /**
  * app.js
- * Main UI controller for MOIStudio (Option 2: CAD Obsidian Dark Edition):
- * - Horizontal CAD Station Tabs + Spacious B4 Drafting Viewport with Zoom HUD
- * - Focused P.X.Y Inspector & Interactive PCB Region Box / Sequence Annotator
- * - Dedicated Standalone 3-Language (VI · ZH · EN) Library Window (<dialog> + Detachable OS Browser Window synced via BroadcastChannel)
+ * MOIStudio Pro Controller:
+ * - Single Unified Right Control Dock: Meanee Ordered Language Bar -> 1. Công đoạn -> 2. Nội dung công đoạn (zero small thumbnail clutter)
+ * - Unbroken Single-Line Top Ribbon: Model / FG P/N / Doc No + Excel-Sheet Process Flow Strip (A1 -> A2 -> A3...)
+ * - Direct-on-Sheet WYSIWYG Canvas Annotation right on the large B4 MOI Engineering Sheet
+ * - Standalone Trilingual (VI · ZH · EN) Library Window (<dialog> + Detachable OS Window via BroadcastChannel)
  */
 
 import {
-  LANG_MODES,
+  LANG_ITEMS,
   STATION_FAMILIES,
+  resolveActiveLangOrder,
+  toggleLanguageInOrder,
   detectStationFamily,
   buildDefaultStationTitle,
   getActionLabelsForFamily,
@@ -39,7 +42,6 @@ import {
 } from '../storage/idbStore.js';
 import { renderSubMediaIntoRect } from '../export/imageBaker.js';
 import { exportProjectToXlsx } from '../export/xlsxExporter.js';
-import { AnnotatorCanvas } from './annotatorCanvas.js';
 import { LibraryWindowController, LIB_SYNC_CHANNEL } from './libraryWindow.js';
 
 const state = {
@@ -47,16 +49,28 @@ const state = {
   activeStationId: null,
   activeStepId: null,
   activeSubId: null,
-  zoomPct: 92,
-  inspectorCollapsed: false,
+  sheetTool: 'SELECT', // 'SELECT' | 'REGION_BOX' | 'SEQ_PIN' | 'LOUPE' | 'OK_TAG' | 'NG_TAG'
+  zoomPct: 94,
   pendingSubUploadStepId: null,
   lastModalOpener: null,
-  imageCache: new Map()
+  imageCache: new Map(),
+  dragBox: null // { canvas, sub, img, startU, startV, curU, curV }
 };
 
-let annotator = null;
 let libController = null;
 let saveTimer = null;
+let toastTimer = null;
+
+function showToast(msg) {
+  const el = document.getElementById('studioToast');
+  if (!el) return;
+  el.textContent = msg;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => {
+    el.hidden = true;
+  }, 2200);
+}
 
 function scheduleSave() {
   clearTimeout(saveTimer);
@@ -143,11 +157,93 @@ function readFileAsImageMeta(file) {
   });
 }
 
-// ================= INITIALIZATION =================
+// ================= CONTAIN-FIT GEOMETRY FOR DIRECT SHEET CANVAS ANNOTATION =================
+function computeCanvasContainRect(canvas, img) {
+  const rw = canvas.width;
+  const rh = canvas.height;
+  if (!img || !img.naturalWidth || !img.naturalHeight) {
+    return { drawX: 0, drawY: 0, drawW: rw, drawH: rh };
+  }
+  const imgAspect = img.naturalWidth / img.naturalHeight;
+  const boxAspect = rw / rh;
+  let drawW = rw;
+  let drawH = rh;
+  let drawX = 0;
+  let drawY = 0;
+  if (imgAspect > boxAspect) {
+    drawW = rw;
+    drawH = rw / imgAspect;
+    drawY = (rh - drawH) / 2;
+  } else {
+    drawH = rh;
+    drawW = rh * imgAspect;
+    drawX = (rw - drawW) / 2;
+  }
+  return { drawX, drawY, drawW, drawH };
+}
+
+function pointerEventToCanvasUv(ev, canvas, img) {
+  const rect = canvas.getBoundingClientRect();
+  const px = (ev.clientX - rect.left) * (canvas.width / rect.width);
+  const py = (ev.clientY - rect.top) * (canvas.height / rect.height);
+  const { drawX, drawY, drawW, drawH } = computeCanvasContainRect(canvas, img);
+  const u = Math.min(1, Math.max(0, (px - drawX) / drawW));
+  const v = Math.min(1, Math.max(0, (py - drawY) / drawH));
+  return { u, v };
+}
+
+function openFloatingLocationPopup(boxAnn, sub, screenX, screenY, onCommitted) {
+  const popup = document.getElementById('sheetLocPopup');
+  const inp = document.getElementById('sheetLocInput');
+  const btnApply = document.getElementById('btnApplySheetLoc');
+  const btnSkip = document.getElementById('btnSkipSheetLoc');
+
+  const clampedX = Math.max(12, Math.min(window.innerWidth - 245, screenX - 30));
+  const clampedY = Math.max(60, Math.min(window.innerHeight - 125, screenY + 12));
+  popup.style.left = `${clampedX}px`;
+  popup.style.top = `${clampedY}px`;
+  popup.hidden = false;
+  inp.value = '';
+  setTimeout(() => inp.focus(), 15);
+
+  const commit = (val) => {
+    const clean = String(val || '').trim();
+    if (clean) {
+      boxAnn.label = clean;
+      const curLocs = Array.isArray(sub.params.locations)
+        ? [...sub.params.locations]
+        : String(sub.params.locations || '')
+            .split(/[,;]+/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+      if (!curLocs.includes(clean)) curLocs.push(clean);
+      sub.params.locations = curLocs;
+      if (curLocs.length > (Number(sub.params.qty) || 1)) {
+        sub.params.qty = curLocs.length;
+      }
+    }
+    popup.hidden = true;
+    onCommitted?.();
+  };
+
+  inp.onkeydown = (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      commit(inp.value);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      commit('');
+    }
+  };
+  btnApply.onclick = () => commit(inp.value);
+  btnSkip.onclick = () => commit('');
+}
+
+// ================= STATIC INITIALIZATION =================
 function initStaticControls() {
-  const langSel = document.getElementById('metaLangMode');
-  langSel.innerHTML = Object.values(LANG_MODES)
-    .map((m) => `<option value="${m.id}">${m.label}</option>`)
+  const famSel = document.getElementById('editStFamily');
+  famSel.innerHTML = Object.values(STATION_FAMILIES)
+    .map((f) => `<option value="${f.id}">${escapeHtml(f.nameVi)}</option>`)
     .join('');
 
   const roleSel = document.getElementById('selectSubRole');
@@ -155,39 +251,26 @@ function initStaticControls() {
     .map((r) => `<option value="${r.id}">${r.label}</option>`)
     .join('');
 
-  annotator = new AnnotatorCanvas(
-    document.getElementById('annotatorCanvas'),
-    document.getElementById('inlineLocPopup'),
-    () => {
-      scheduleSave();
-      renderLeftDock();
-      renderDraftingStage();
-      syncInspectorValuesOnly();
-    }
-  );
-
   const dialogEl = document.getElementById('libraryDialog');
   libController = new LibraryWindowController(document.getElementById('libraryWindowMount'), {
     getProject: () => state.project,
     onLibraryMutated: () => {
       scheduleSave();
-      renderLeftDock();
-      renderDraftingStage();
-      renderInspector();
+      renderAll();
     },
-    onClose: () => closeLibraryDialog(),
+    onClose: () => {
+      if (dialogEl.open) dialogEl.close();
+    },
     allowPopout: true
   });
 
   dialogEl.addEventListener('click', (e) => {
-    if (e.target === dialogEl) closeLibraryDialog();
+    if (e.target === dialogEl && dialogEl.open) dialogEl.close();
   });
-
   dialogEl.addEventListener('close', () => {
     state.lastModalOpener?.focus?.();
   });
 
-  // Listen for live updates when user edits inside detached separate window (`library.html`)
   if (typeof BroadcastChannel !== 'undefined') {
     const bc = new BroadcastChannel(LIB_SYNC_CHANNEL);
     bc.onmessage = async (ev) => {
@@ -196,6 +279,7 @@ function initStaticControls() {
         state.project.polarityOverrides = {};
         await applyGlobalLibraryToProject(state.project);
         renderAll();
+        showToast('Đã đồng bộ nội dung từ Cửa sổ Thư viện');
       }
     };
   }
@@ -213,11 +297,6 @@ function openLibraryDialog(openerEl = null, focusActionId = null) {
   }
 }
 
-function closeLibraryDialog() {
-  const dialogEl = document.getElementById('libraryDialog');
-  if (dialogEl.open) dialogEl.close();
-}
-
 function refreshPolarityDropdown() {
   const polMap = getEffectivePolarityOptions(state.project);
   const polSel = document.getElementById('paramPolarity');
@@ -228,237 +307,215 @@ function refreshPolarityDropdown() {
   if (prev && polMap[prev]) polSel.value = prev;
 }
 
-// ================= TOP BAR & HORIZONTAL STATION TABS =================
-function renderTopBar() {
+// ================= TOP RIBBON: TITLE META + EXCEL PROCESS SHEET TRACK =================
+function renderTopRibbon() {
   const m = state.project.meta;
-  document.getElementById('metaModel').value = m.modelName || '';
-  document.getElementById('metaFgPn').value = m.fgPn || '';
-  document.getElementById('metaLangMode').value = m.langMode || 'VI_ZH_EN';
-  document.getElementById('metaBadgeMode').value = m.singleImageBadgeMode || 'STEP_ONLY';
+  if (document.activeElement !== document.getElementById('metaModel')) {
+    document.getElementById('metaModel').value = m.modelName || '';
+  }
+  if (document.activeElement !== document.getElementById('metaFgPn')) {
+    document.getElementById('metaFgPn').value = m.fgPn || '';
+  }
+  if (document.activeElement !== document.getElementById('metaDocNo')) {
+    document.getElementById('metaDocNo').value = m.docNoPrefix ?? 'MOI-';
+  }
   document.getElementById('zoomReadout').textContent = `${state.zoomPct}%`;
 
-  const ws = document.getElementById('workspaceRoot');
-  ws.classList.toggle('inspector-collapsed', state.inspectorCollapsed);
-
-  const tabsEl = document.getElementById('stationTabs');
-  tabsEl.innerHTML = state.project.stations
-    .map((st) => {
+  const track = document.getElementById('excelSheetTrack');
+  track.innerHTML = state.project.stations
+    .map((st, idx) => {
       const metrics = computeStationMetrics(st, state.project);
       const isAct = st.stationId === state.activeStationId;
-      return `<button type="button" class="st-tab ${isAct ? 'active' : ''}" data-st-tab="${st.stationId}">
-        <span>${escapeHtml(st.stationCode)}</span>
-        <span class="st-tab-ct">${metrics.effectiveCtSec}s</span>
-      </button>`;
+      const idxLabel = String(idx + 1).padStart(2, '0');
+      return `
+        ${idx > 0 ? `<span class="flow-arrow-sep" aria-hidden="true">▸</span>` : ''}
+        <button type="button" role="tab" aria-selected="${isAct}" class="sheet-tab ${
+        isAct ? 'active' : ''
+      }" data-sheet-st="${st.stationId}">
+          <span class="sheet-idx">${idxLabel}</span>
+          <span>${escapeHtml(st.stationCode)}</span>
+          <span class="sheet-ct-pill">${metrics.effectiveCtSec}s</span>
+        </button>
+      `;
     })
     .join('');
 
-  tabsEl.querySelectorAll('[data-st-tab]').forEach((btn) => {
+  track.querySelectorAll('[data-sheet-st]').forEach((btn) => {
     btn.onclick = () => {
-      state.activeStationId = btn.dataset.stTab;
+      state.activeStationId = btn.dataset.sheetSt;
       state.activeStepId = null;
       state.activeSubId = null;
       ensureValidSelection();
       renderAll();
+      const activeBtn = track.querySelector('.sheet-tab.active');
+      activeBtn?.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
     };
   });
 }
 
-// ================= LEFT DOCK =================
-function renderLeftDock() {
+// ================= RIGHT DOCK: MEANEE LANGUAGE TOGGLES + 1. CÔNG ĐOẠN + 2. NỘI DUNG CÔNG ĐOẠN =================
+function renderMeaneeLangBar() {
+  const activeOrder = resolveActiveLangOrder(state.project.meta);
+  state.project.meta.langOrder = activeOrder;
+
+  const nameMap = { vi: 'Việt', zh: 'Trung', en: 'Anh' };
+  const trailEl = document.getElementById('langTrailText');
+  trailEl.textContent =
+    activeOrder.length > 0
+      ? activeOrder.map((c) => nameMap[c]).join(' ➔ ')
+      : 'Chưa bật ngôn ngữ';
+
+  const bar = document.getElementById('meaneeLangBar');
+  bar.innerHTML = LANG_ITEMS.map((item) => {
+    const rankIdx = activeOrder.indexOf(item.code);
+    const isOn = rankIdx >= 0;
+    return `
+      <button type="button" class="meanee-lang-btn ${isOn ? 'is-on' : ''}" data-toggle-lang="${item.code}" aria-pressed="${isOn}">
+        ${
+          isOn
+            ? `<span class="lang-rank-badge">${rankIdx + 1}</span>`
+            : `<span class="lang-off-dot"></span>`
+        }
+        <span>${item.short}</span>
+      </button>
+    `;
+  }).join('');
+
+  bar.querySelectorAll('[data-toggle-lang]').forEach((btn) => {
+    btn.onclick = () => {
+      const code = btn.dataset.toggleLang;
+      state.project.meta.langOrder = toggleLanguageInOrder(state.project.meta.langOrder, code);
+      scheduleSave();
+      renderMeaneeLangBar();
+      renderDraftingStage();
+      const step = getActiveStep();
+      if (step) renderCompiledPreview(step);
+    };
+  });
+}
+
+function renderRightDock() {
+  renderMeaneeLangBar();
+  refreshPolarityDropdown();
+
   const station = getActiveStation();
-  const cfgBlock = document.getElementById('stationConfigBlock');
-  const treeEl = document.getElementById('stepTree');
+  document.getElementById('metaBadgeMode').value = state.project.meta.singleImageBadgeMode || 'STEP_ONLY';
 
-  if (!station) {
-    cfgBlock.innerHTML = `<div style="color:var(--text-muted); font-size:12px;">Nhập tên công đoạn trên thanh trên cùng để bắt đầu.</div>`;
-    treeEl.innerHTML = '';
-    return;
+  if (!station) return;
+
+  // Section 1: CÔNG ĐOẠN
+  if (document.activeElement !== document.getElementById('editStCode')) {
+    document.getElementById('editStCode').value = station.stationCode || '';
+  }
+  document.getElementById('editStFamily').value = station.family || 'ASSEMBLY';
+  if (document.activeElement !== document.getElementById('editStHc')) {
+    document.getElementById('editStHc').value = station.hc || 1;
+  }
+  if (document.activeElement !== document.getElementById('editStCtManual')) {
+    document.getElementById('editStCtManual').value = station.ctManualSec ?? '';
+  }
+  if (document.activeElement !== document.getElementById('editStTitleVi')) {
+    document.getElementById('editStTitleVi').value = station.stationTitle?.vi || '';
   }
 
-  const famOptions = Object.values(STATION_FAMILIES)
-    .map(
-      (f) =>
-        `<option value="${f.id}" ${f.id === station.family ? 'selected' : ''}>${escapeHtml(
-          f.nameVi.split('(')[0].trim()
-        )}</option>`
-    )
-    .join('');
+  // Section 2: NỘI DUNG CÔNG ĐOẠN (Text-Only Compact Step & P.X.Y Layer List)
+  const totalPhotos = station.steps.reduce((a, s) => a + s.subItems.length, 0);
+  document.getElementById('stepCountSummary').textContent = `${station.steps.length} step · ${totalPhotos} mục`;
 
-  cfgBlock.innerHTML = `
-    <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
-      <div style="display:flex; align-items:center; gap:6px;">
-        <span style="font-size:11px; color:var(--text-dim); font-weight:700;">TRẠM</span>
-        <input id="editStCode" class="mini-input" style="width:74px; font-weight:800; font-family:var(--font-mono); color:var(--accent);" type="text" value="${escapeHtml(
-          station.stationCode
-        )}" />
-      </div>
-      <div style="display:flex; gap:2px;">
-        <button id="btnMoveStLeft" class="icon-action" type="button" title="Đưa trạm sang trái">◀</button>
-        <button id="btnMoveStRight" class="icon-action" type="button" title="Đưa trạm sang phải">▶</button>
-        <button id="btnDeleteStation" class="icon-action" type="button" style="color:var(--danger);" title="Xóa công đoạn này">Xóa</button>
-      </div>
-    </div>
-    <div class="st-config-grid">
-      <select id="editStFamily" class="mini-input" title="Họ công đoạn">${famOptions}</select>
-      <input id="editStHc" class="mini-input" type="number" min="1" step="1" value="${station.hc || 1}" title="Nhân lực (HC)" placeholder="HC" />
-      <input id="editStCtManual" class="mini-input" type="number" min="0" step="0.1" value="${
-        station.ctManualSec ?? ''
-      }" title="C.T. Trạm (giây) — bỏ trống để tự cộng từ các Step" placeholder="CT(s)" />
-    </div>
-  `;
-
-  document.getElementById('editStCode').onchange = (e) => {
-    const newCode = e.target.value.trim() || station.stationCode;
-    station.stationCode = newCode;
-    station.family = detectStationFamily(newCode);
-    station.stationTitle = buildDefaultStationTitle(newCode, station.family);
-    scheduleSave();
-    renderAll();
-  };
-  document.getElementById('editStFamily').onchange = (e) => {
-    station.family = e.target.value;
-    station.stationTitle = buildDefaultStationTitle(station.stationCode, station.family);
-    scheduleSave();
-    renderAll();
-  };
-  document.getElementById('editStHc').onchange = (e) => {
-    station.hc = Math.max(1, Number(e.target.value) || 1);
-    scheduleSave();
-    renderAll();
-  };
-  document.getElementById('editStCtManual').onchange = (e) => {
-    const raw = e.target.value.trim();
-    station.ctManualSec = raw === '' ? null : Math.max(0, Number(raw) || 0);
-    scheduleSave();
-    renderAll();
-  };
-  document.getElementById('btnMoveStLeft').onclick = () => {
-    const idx = state.project.stations.findIndex((s) => s.stationId === station.stationId);
-    if (idx > 0) {
-      const [s] = state.project.stations.splice(idx, 1);
-      state.project.stations.splice(idx - 1, 0, s);
-      reindexProject(state.project);
-      scheduleSave();
-      renderAll();
-    }
-  };
-  document.getElementById('btnMoveStRight').onclick = () => {
-    const idx = state.project.stations.findIndex((s) => s.stationId === station.stationId);
-    if (idx >= 0 && idx < state.project.stations.length - 1) {
-      const [s] = state.project.stations.splice(idx, 1);
-      state.project.stations.splice(idx + 1, 0, s);
-      reindexProject(state.project);
-      scheduleSave();
-      renderAll();
-    }
-  };
-  document.getElementById('btnDeleteStation').onclick = () => {
-    if (state.project.stations.length <= 1) {
-      station.steps = [];
-    } else {
-      state.project.stations = state.project.stations.filter((s) => s.stationId !== station.stationId);
-    }
-    reindexProject(state.project);
-    ensureValidSelection();
-    scheduleSave();
-    renderAll();
-  };
-
-  // Step & P.X.Y Cards
+  const listEl = document.getElementById('stepLayerList');
   if (station.steps.length === 0) {
-    treeEl.innerHTML = `<div style="padding:20px 12px; color:var(--text-dim); text-align:center; font-size:12px;">
-      Chưa có ảnh thao tác nào ở <strong>${escapeHtml(station.stationCode)}</strong>.
+    listEl.innerHTML = `<div style="padding:12px; text-align:center; color:var(--text-dim); font-size:11.5px; border:1px solid var(--border-hairline); border-radius:7px;">
+      Công đoạn <strong>${escapeHtml(station.stationCode)}</strong> chưa có bước thao tác. Hãy thả ảnh vào ô phía trên.
     </div>`;
-    return;
+  } else {
+    listEl.innerHTML = station.steps
+      .map((stp, idx) => {
+        const isActStep = stp.stepId === state.activeStepId;
+        const ctVal = computeStepCtSec(stp, state.project);
+        const canMergeUp = idx > 0;
+
+        const pxyChipsHtml = stp.subItems
+          .map((sub) => {
+            const isActSub = sub.subId === state.activeSubId;
+            const lbl = findActionLabelById(sub.actionLabelId, state.project);
+            const locs = Array.isArray(sub.params.locations)
+              ? sub.params.locations.join(',')
+              : sub.params.locations;
+
+            return `<div class="pxy-chip ${isActSub ? 'active' : ''}" data-step-id="${stp.stepId}" data-sub-id="${sub.subId}">
+              <span class="pxy-code">${escapeHtml(sub.badge)}</span>
+              <span class="pxy-label-text">${escapeHtml(lbl.shortName.vi)}${locs ? ` (${escapeHtml(locs)})` : ''}</span>
+              ${
+                stp.subItems.length > 1
+                  ? `<button type="button" class="micro-btn" data-act="split-sub" data-step-id="${stp.stepId}" data-sub-id="${sub.subId}" title="Tách thành Step riêng">↱</button>`
+                  : ''
+              }
+              <button type="button" class="micro-btn" data-act="del-sub" data-step-id="${stp.stepId}" data-sub-id="${sub.subId}" title="Xóa mục này">✕</button>
+            </div>`;
+          })
+          .join('');
+
+        return `<div class="step-layer ${isActStep ? 'active' : ''}">
+          <div class="step-layer-top">
+            <div class="step-num-title">
+              <span>Step ${stp.stepNo}</span>
+              <span class="step-ct-micro">${ctVal}s</span>
+            </div>
+            <div class="layer-tools">
+              <button type="button" class="micro-btn" style="color:var(--accent-bright);" data-act="add-sub-img" data-step-id="${stp.stepId}" title="Thêm ảnh con cấp 2 vào Step ${stp.stepNo}">+P.${stp.stepNo}.${stp.subItems.length + 1}</button>
+              ${
+                canMergeUp
+                  ? `<button type="button" class="micro-btn" data-act="merge-up" data-step-id="${stp.stepId}" title="Gộp vào Step ${stp.stepNo - 1} thành P.${stp.stepNo - 1}.x">↳Gộp</button>`
+                  : ''
+              }
+              <button type="button" class="micro-btn" data-act="step-up" data-step-id="${stp.stepId}" title="Đưa lên">▲</button>
+              <button type="button" class="micro-btn" data-act="step-down" data-step-id="${stp.stepId}" title="Đưa xuống">▼</button>
+            </div>
+          </div>
+          <div class="pxy-chip-row">${pxyChipsHtml}</div>
+        </div>`;
+      })
+      .join('');
   }
 
-  treeEl.innerHTML = station.steps
-    .map((stp, idx) => {
-      const isSelStep = stp.stepId === state.activeStepId;
-      const ctVal = computeStepCtSec(stp, state.project);
-      const canMergeUp = idx > 0;
-
-      const subsHtml = stp.subItems
-        .map((sub) => {
-          const isActSub = sub.subId === state.activeSubId;
-          const lbl = findActionLabelById(sub.actionLabelId, state.project);
-          const locs = Array.isArray(sub.params.locations) ? sub.params.locations.join(', ') : sub.params.locations;
-          const subLine = [locs, sub.params.partCode].filter(Boolean).join(' · ');
-
-          return `<div class="sub-row ${isActSub ? 'active' : ''}" data-step-id="${stp.stepId}" data-sub-id="${sub.subId}">
-            <img class="sub-thumb" src="${sub.imageDataUrl || ''}" alt="${escapeHtml(sub.badge)}" />
-            <div class="sub-meta">
-              <div style="display:flex; align-items:center; gap:5px;">
-                <span class="pxy-pill">${escapeHtml(sub.badge)}</span>
-                <span class="sub-title">${escapeHtml(lbl.shortName.vi)}</span>
-              </div>
-              <div class="sub-subline">${escapeHtml(subLine || 'Chưa gắn vị trí / mã liệu')}</div>
-            </div>
-            ${
-              stp.subItems.length > 1
-                ? `<button type="button" class="icon-action" data-act="split-sub" data-step-id="${stp.stepId}" data-sub-id="${sub.subId}" title="Tách ảnh con ra thành Step riêng">↱</button>`
-                : ''
-            }
-            <button type="button" class="icon-action" data-act="del-sub" data-step-id="${stp.stepId}" data-sub-id="${sub.subId}" title="Xóa ảnh">✕</button>
-          </div>`;
-        })
-        .join('');
-
-      return `<div class="step-card ${isSelStep ? 'selected' : ''}">
-        <div class="step-card-hdr">
-          <div>Step ${stp.stepNo} <span class="step-ct-tag">${ctVal}s</span></div>
-          <div class="step-actions">
-            <button type="button" class="icon-action" style="color:var(--accent);" data-act="add-sub-img" data-step-id="${stp.stepId}" title="Thêm ảnh nhỏ cấp 2 vào cùng Step này">+P.${stp.stepNo}.${stp.subItems.length + 1}</button>
-            ${
-              canMergeUp
-                ? `<button type="button" class="icon-action" data-act="merge-up" data-step-id="${stp.stepId}" title="Gộp lên Step ${stp.stepNo - 1}">↳Gộp</button>`
-                : ''
-            }
-            <button type="button" class="icon-action" data-act="step-up" data-step-id="${stp.stepId}">▲</button>
-            <button type="button" class="icon-action" data-act="step-down" data-step-id="${stp.stepId}">▼</button>
-          </div>
-        </div>
-        <div class="sub-list">${subsHtml}</div>
-      </div>`;
-    })
-    .join('');
-
-  treeEl.querySelectorAll('.sub-row').forEach((row) => {
-    row.onclick = (e) => {
+  // Bind text-only Step & P.X.Y layer events
+  listEl.querySelectorAll('.pxy-chip').forEach((chip) => {
+    chip.onclick = (e) => {
       if (e.target.closest('button')) return;
-      state.activeStepId = row.dataset.stepId;
-      state.activeSubId = row.dataset.subId;
-      state.inspectorCollapsed = false;
+      state.activeStepId = chip.dataset.stepId;
+      state.activeSubId = chip.dataset.subId;
       renderAll();
     };
   });
 
-  treeEl.querySelectorAll('[data-act="add-sub-img"]').forEach((btn) => {
+  listEl.querySelectorAll('[data-act="add-sub-img"]').forEach((btn) => {
     btn.onclick = () => {
       state.pendingSubUploadStepId = btn.dataset.stepId;
       document.getElementById('fileSubPhoto').click();
     };
   });
 
-  treeEl.querySelectorAll('[data-act="merge-up"]').forEach((btn) => {
+  listEl.querySelectorAll('[data-act="merge-up"]').forEach((btn) => {
     btn.onclick = () => {
       mergeStepIntoPrevious(state.project, station.stationId, btn.dataset.stepId);
       ensureValidSelection();
       scheduleSave();
       renderAll();
+      showToast('Đã gộp thành ảnh con P.X.Y');
     };
   });
 
-  treeEl.querySelectorAll('[data-act="split-sub"]').forEach((btn) => {
+  listEl.querySelectorAll('[data-act="split-sub"]').forEach((btn) => {
     btn.onclick = () => {
       splitSubMediaToNewStep(state.project, station.stationId, btn.dataset.stepId, btn.dataset.subId);
       ensureValidSelection();
       scheduleSave();
       renderAll();
+      showToast('Đã tách ảnh con thành Step độc lập');
     };
   });
 
-  treeEl.querySelectorAll('[data-act="del-sub"]').forEach((btn) => {
+  listEl.querySelectorAll('[data-act="del-sub"]').forEach((btn) => {
     btn.onclick = () => {
       const stp = station.steps.find((s) => s.stepId === btn.dataset.stepId);
       if (!stp) return;
@@ -470,7 +527,7 @@ function renderLeftDock() {
     };
   });
 
-  treeEl.querySelectorAll('[data-act="step-up"]').forEach((btn) => {
+  listEl.querySelectorAll('[data-act="step-up"]').forEach((btn) => {
     btn.onclick = () => {
       const idx = station.steps.findIndex((s) => s.stepId === btn.dataset.stepId);
       if (idx > 0) {
@@ -481,7 +538,7 @@ function renderLeftDock() {
     };
   });
 
-  treeEl.querySelectorAll('[data-act="step-down"]').forEach((btn) => {
+  listEl.querySelectorAll('[data-act="step-down"]').forEach((btn) => {
     btn.onclick = () => {
       const idx = station.steps.findIndex((s) => s.stepId === btn.dataset.stepId);
       if (idx >= 0 && idx < station.steps.length - 1) {
@@ -491,9 +548,113 @@ function renderLeftDock() {
       }
     };
   });
+
+  // Active Sub-Item Editor Panel
+  const step = getActiveStep(station);
+  const sub = getActiveSub(step);
+  const editorCard = document.getElementById('activeSubEditor');
+
+  if (!step || !sub) {
+    editorCard.hidden = true;
+    return;
+  }
+
+  editorCard.hidden = false;
+  document.getElementById('inspBadgeLabel').textContent = sub.badge;
+
+  const { primary, others } = getActionLabelsForFamily(station.family, state.project);
+  const famName = STATION_FAMILIES[station.family]?.nameVi || station.family;
+  const selAction = document.getElementById('selectActionLabel');
+  selAction.innerHTML = `
+    <optgroup label="${escapeHtml(famName)}">
+      ${primary
+        .map((a) => `<option value="${a.id}" ${a.id === sub.actionLabelId ? 'selected' : ''}>${escapeHtml(a.shortName.vi)}</option>`)
+        .join('')}
+    </optgroup>
+    <optgroup label="Nhóm công đoạn khác">
+      ${others
+        .map(
+          (a) =>
+            `<option value="${a.id}" ${a.id === sub.actionLabelId ? 'selected' : ''}>[${a.family}] ${escapeHtml(
+              a.shortName.vi
+            )}</option>`
+        )
+        .join('')}
+    </optgroup>
+  `;
+
+  const subRoleWrap = document.getElementById('subRoleWrap');
+  if (step.subItems.length > 1 && sub.subIndex > 1) {
+    subRoleWrap.hidden = false;
+    document.getElementById('selectSubRole').value = sub.role || 'CHAINED_ACTION';
+  } else {
+    subRoleWrap.hidden = true;
+  }
+
+  syncActiveSubInputs(step, sub);
 }
 
-// ================= CENTER B4 DRAFTING VIEWPORT =================
+function syncActiveSubInputs(step = getActiveStep(), sub = getActiveSub()) {
+  if (!step || !sub) return;
+
+  const locsStr = Array.isArray(sub.params.locations)
+    ? sub.params.locations.join(', ')
+    : String(sub.params.locations || '');
+
+  if (document.activeElement !== document.getElementById('paramLocations')) {
+    document.getElementById('paramLocations').value = locsStr;
+  }
+  if (document.activeElement !== document.getElementById('paramQty')) {
+    document.getElementById('paramQty').value = sub.params.qty ?? 1;
+  }
+  if (document.activeElement !== document.getElementById('paramPartCode')) {
+    document.getElementById('paramPartCode').value = sub.params.partCode || '';
+  }
+  if (document.activeElement !== document.getElementById('paramPartName')) {
+    document.getElementById('paramPartName').value = sub.params.partName || '';
+  }
+  document.getElementById('paramPolarity').value = sub.params.polarity || 'NONE';
+  if (document.activeElement !== document.getElementById('paramStepCt')) {
+    document.getElementById('paramStepCt').value = step.ctManualSec ?? '';
+  }
+  if (document.activeElement !== document.getElementById('paramToolName')) {
+    document.getElementById('paramToolName').value = sub.params.toolName || '';
+  }
+  if (document.activeElement !== document.getElementById('paramToolSpec')) {
+    document.getElementById('paramToolSpec').value = sub.params.toolSpec || '';
+  }
+
+  renderCompiledPreview(step);
+}
+
+function renderCompiledPreview(step) {
+  const compiled = compileStepContent(step, state.project);
+  const box = document.getElementById('previewCompiledText');
+  box.innerHTML =
+    compiled.lines.length > 0
+      ? compiled.lines.map((ln) => `<div style="margin-bottom:3px;">${escapeHtml(ln.text)}</div>`).join('')
+      : `<span style="color:var(--text-dim);">Hãy bật ít nhất 1 ngôn ngữ ở thanh trên cùng.</span>`;
+
+  document.getElementById('btnResetAutoText').hidden = !step.manualTextOverride;
+
+  if (step.manualTextOverride) {
+    if (document.activeElement !== document.getElementById('manualVi')) {
+      document.getElementById('manualVi').value = step.manualTextOverride.vi || '';
+    }
+    if (document.activeElement !== document.getElementById('manualZh')) {
+      document.getElementById('manualZh').value = step.manualTextOverride.zh || '';
+    }
+    if (document.activeElement !== document.getElementById('manualEn')) {
+      document.getElementById('manualEn').value = step.manualTextOverride.en || '';
+    }
+  } else {
+    document.getElementById('manualVi').value = compiled.instructionsByLang.vi || '';
+    document.getElementById('manualZh').value = compiled.instructionsByLang.zh || '';
+    document.getElementById('manualEn').value = compiled.instructionsByLang.en || '';
+  }
+}
+
+// ================= LEFT / CENTER B4 MOI SHEET + DIRECT WYSIWYG ANNOTATION =================
 function renderDraftingStage() {
   const stageEl = document.getElementById('draftingStage');
   const station = getActiveStation();
@@ -504,6 +665,7 @@ function renderDraftingStage() {
 
   const pages = solveStationPages(station, state.project, 10);
   const scale = state.zoomPct / 100;
+  const toolArmed = state.sheetTool !== 'SELECT';
 
   stageEl.innerHTML = pages
     .map((pg, pgIdx) => {
@@ -512,8 +674,8 @@ function renderDraftingStage() {
 
       const cellsHtml =
         pg.cells.length === 0
-          ? `<div style="display:grid; place-items:center; border:1.5px dashed #cbd5e1; color:#64748b; font-size:13px;">
-               Thả ảnh thao tác của trạm ${escapeHtml(station.stationCode)} vào khung bên trái để tự động dàn tờ MOI khổ B4
+          ? `<div style="display:grid; place-items:center; border:1.5px dashed #cbd5e1; color:#64748b; font-size:13.5px;">
+               Thả ảnh thao tác vào mục "Nội dung công đoạn" bên phải để tự động dàn tờ MOI khổ B4
              </div>`
           : pg.cells
               .map((cell) => {
@@ -521,8 +683,10 @@ function renderDraftingStage() {
                 const subCanvases = cell.step.subItems
                   .map(
                     (sub) =>
-                      `<canvas class="moi-sub-canvas ${sub.subId === state.activeSubId ? 'active-sub' : ''}"
-                         width="480" height="320"
+                      `<canvas class="moi-sub-canvas ${sub.subId === state.activeSubId ? 'active-sub' : ''} ${
+                        toolArmed ? 'tool-armed' : ''
+                      }"
+                         width="540" height="360"
                          data-step-id="${cell.step.stepId}"
                          data-sub-id="${sub.subId}"></canvas>`
                   )
@@ -575,7 +739,7 @@ function renderDraftingStage() {
       }
 
       return `<article class="moi-sheet" data-page-idx="${pgIdx}" style="transform: scale(${scale}); margin-bottom: ${
-        (scale - 1) * 680
+        (scale - 1) * 700
       }px;">
         <div class="moi-banner">MANUFACTURING OPERATION INSTRUCTION (MOI / HƯỚNG DẪN THAO TÁC SẢN XUẤT / 制造作业指导书)</div>
         <table class="moi-header-table">
@@ -599,28 +763,151 @@ function renderDraftingStage() {
     })
     .join('');
 
+  // Render & attach direct WYSIWYG annotation listeners onto every photo canvas on the large MOI sheet
   stageEl.querySelectorAll('.moi-sub-canvas').forEach((cvs) => {
     const stp = station.steps.find((s) => s.stepId === cvs.dataset.stepId);
     const sub = stp?.subItems.find((m) => m.subId === cvs.dataset.subId);
     if (!sub) return;
-    const ctx = cvs.getContext('2d');
-    const img = getCachedImage(sub.imageDataUrl, () => {
-      renderSubMediaIntoRect(ctx, state.imageCache.get(sub.imageDataUrl), sub, {
+
+    const drawCanvas = () => {
+      const ctx = cvs.getContext('2d');
+      ctx.clearRect(0, 0, cvs.width, cvs.height);
+      const cached = state.imageCache.get(sub.imageDataUrl) || null;
+      renderSubMediaIntoRect(ctx, cached?.complete ? cached : null, sub, {
         x: 0,
         y: 0,
         w: cvs.width,
         h: cvs.height
       });
-    });
-    renderSubMediaIntoRect(ctx, img, sub, { x: 0, y: 0, w: cvs.width, h: cvs.height });
 
-    cvs.onclick = (e) => {
-      e.stopPropagation();
-      state.activeStepId = cvs.dataset.stepId;
-      state.activeSubId = cvs.dataset.subId;
-      state.inspectorCollapsed = false;
-      renderAll();
+      // Rubber-band box preview while dragging directly on the MOI sheet
+      if (state.dragBox && state.dragBox.canvas === cvs) {
+        const { drawX, drawY, drawW, drawH } = computeCanvasContainRect(cvs, cached);
+        const x1 = drawX + Math.min(state.dragBox.startU, state.dragBox.curU) * drawW;
+        const y1 = drawY + Math.min(state.dragBox.startV, state.dragBox.curV) * drawH;
+        const bw = Math.abs(state.dragBox.curU - state.dragBox.startU) * drawW;
+        const bh = Math.abs(state.dragBox.curV - state.dragBox.startV) * drawH;
+        ctx.save();
+        ctx.strokeStyle = '#22d3ee';
+        ctx.lineWidth = 3;
+        ctx.setLineDash([6, 4]);
+        ctx.strokeRect(x1, y1, bw, bh);
+        ctx.restore();
+      }
     };
+
+    getCachedImage(sub.imageDataUrl, drawCanvas);
+    drawCanvas();
+
+    cvs.addEventListener('pointerdown', (ev) => {
+      ev.stopPropagation();
+      const switchedSelection = state.activeStepId !== stp.stepId || state.activeSubId !== sub.subId;
+      state.activeStepId = stp.stepId;
+      state.activeSubId = sub.subId;
+
+      if (state.sheetTool === 'SELECT') {
+        if (switchedSelection) renderAll();
+        return;
+      }
+
+      if (switchedSelection) {
+        renderRightDock();
+      }
+
+      const img = state.imageCache.get(sub.imageDataUrl) || null;
+      const pt = pointerEventToCanvasUv(ev, cvs, img);
+      sub.annotations = sub.annotations || [];
+
+      if (state.sheetTool === 'REGION_BOX') {
+        state.dragBox = {
+          canvas: cvs,
+          sub,
+          img,
+          startU: pt.u,
+          startV: pt.v,
+          curU: pt.u,
+          curV: pt.v
+        };
+        cvs.setPointerCapture(ev.pointerId);
+        return;
+      }
+
+      if (state.sheetTool === 'SEQ_PIN') {
+        const existingSeq = sub.annotations.filter((a) => a.type === 'SEQ_PIN');
+        const nextNum = existingSeq.length + 1;
+        sub.annotations.push({
+          type: 'SEQ_PIN',
+          num: nextNum,
+          xPct: Number(pt.u.toFixed(4)),
+          yPct: Number(pt.v.toFixed(4))
+        });
+        if (nextNum > (Number(sub.params.qty) || 1)) sub.params.qty = nextNum;
+        scheduleSave();
+        renderAll();
+        return;
+      }
+
+      if (state.sheetTool === 'LOUPE') {
+        sub.annotations.push({
+          type: 'LOUPE',
+          xPct: Number(pt.u.toFixed(4)),
+          yPct: Number(pt.v.toFixed(4)),
+          rPct: 0.085
+        });
+        scheduleSave();
+        renderAll();
+        return;
+      }
+
+      if (state.sheetTool === 'OK_TAG' || state.sheetTool === 'NG_TAG') {
+        sub.annotations.push({
+          type: 'OK_NG',
+          status: state.sheetTool === 'OK_TAG' ? 'OK' : 'NG',
+          xPct: Number(pt.u.toFixed(4)),
+          yPct: Number(pt.v.toFixed(4))
+        });
+        scheduleSave();
+        renderAll();
+      }
+    });
+
+    cvs.addEventListener('pointermove', (ev) => {
+      if (!state.dragBox || state.dragBox.canvas !== cvs) return;
+      const pt = pointerEventToCanvasUv(ev, cvs, state.dragBox.img);
+      state.dragBox.curU = pt.u;
+      state.dragBox.curV = pt.v;
+      drawCanvas();
+    });
+
+    cvs.addEventListener('pointerup', (ev) => {
+      if (!state.dragBox || state.dragBox.canvas !== cvs) return;
+      const pt = pointerEventToCanvasUv(ev, cvs, state.dragBox.img);
+      const x1 = Math.min(state.dragBox.startU, pt.u);
+      const y1 = Math.min(state.dragBox.startV, pt.v);
+      let w = Math.abs(pt.u - state.dragBox.startU);
+      let h = Math.abs(pt.v - state.dragBox.startV);
+      if (w < 0.025 && h < 0.025) {
+        w = 0.14;
+        h = 0.16;
+      }
+
+      const boxAnn = {
+        type: 'REGION_BOX',
+        xPct: Number(Math.max(0, Math.min(1 - w, x1)).toFixed(4)),
+        yPct: Number(Math.max(0, Math.min(1 - h, y1)).toFixed(4)),
+        wPct: Number(w.toFixed(4)),
+        hPct: Number(h.toFixed(4)),
+        label: ''
+      };
+      sub.annotations.push(boxAnn);
+      state.dragBox = null;
+      drawCanvas();
+
+      openFloatingLocationPopup(boxAnn, sub, ev.clientX, ev.clientY, () => {
+        scheduleSave();
+        renderAll();
+      });
+    });
   });
 
   stageEl.querySelectorAll('.moi-step-slot').forEach((slot) => {
@@ -628,135 +915,31 @@ function renderDraftingStage() {
       state.activeStepId = slot.dataset.stepId;
       const stp = station.steps.find((s) => s.stepId === state.activeStepId);
       state.activeSubId = stp?.subItems?.[0]?.subId || null;
-      state.inspectorCollapsed = false;
       renderAll();
     };
   });
 }
 
-// ================= RIGHT INSPECTOR =================
-function renderInspector() {
-  refreshPolarityDropdown();
-
-  const station = getActiveStation();
-  const step = getActiveStep(station);
-  const sub = getActiveSub(step);
-
-  const emptyEl = document.getElementById('inspectorEmpty');
-  const contentEl = document.getElementById('inspectorContent');
-
-  if (!station || !step || !sub) {
-    emptyEl.hidden = false;
-    contentEl.hidden = true;
-    return;
-  }
-
-  emptyEl.hidden = true;
-  contentEl.hidden = false;
-
-  document.getElementById('inspBadgeLabel').textContent = sub.badge;
-
-  const { primary, others } = getActionLabelsForFamily(station.family, state.project);
-  const famName = STATION_FAMILIES[station.family]?.nameVi || station.family;
-  const selAction = document.getElementById('selectActionLabel');
-  selAction.innerHTML = `
-    <optgroup label="${escapeHtml(famName)}">
-      ${primary
-        .map((a) => `<option value="${a.id}" ${a.id === sub.actionLabelId ? 'selected' : ''}>${escapeHtml(a.shortName.vi)}</option>`)
-        .join('')}
-    </optgroup>
-    <optgroup label="Nhóm công đoạn khác">
-      ${others
-        .map(
-          (a) =>
-            `<option value="${a.id}" ${a.id === sub.actionLabelId ? 'selected' : ''}>[${a.family}] ${escapeHtml(
-              a.shortName.vi
-            )}</option>`
-        )
-        .join('')}
-    </optgroup>
-  `;
-
-  const subRoleWrap = document.getElementById('subRoleWrap');
-  if (step.subItems.length > 1 && sub.subIndex > 1) {
-    subRoleWrap.hidden = false;
-    document.getElementById('selectSubRole').value = sub.role || 'CHAINED_ACTION';
-  } else {
-    subRoleWrap.hidden = true;
-  }
-
-  const labelDef = findActionLabelById(sub.actionLabelId, state.project);
-  document.getElementById('promptHintBanner').textContent =
-    labelDef.promptConfig?.hintVi || 'Khoanh vùng thao tác trên ảnh và điền vị trí / mã liệu.';
-
-  const prefTool = labelDef.promptConfig?.focusTool;
-  if (prefTool && ['REGION_BOX', 'SEQ_PIN', 'LOUPE'].includes(prefTool)) {
-    setActiveAnnotTool(prefTool);
-  }
-  annotator.setSubMedia(sub);
-
-  syncInspectorValuesOnly();
-}
-
-function syncInspectorValuesOnly() {
-  const station = getActiveStation();
-  const step = getActiveStep(station);
-  const sub = getActiveSub(step);
-  if (!step || !sub) return;
-
-  const locsStr = Array.isArray(sub.params.locations)
-    ? sub.params.locations.join(', ')
-    : String(sub.params.locations || '');
-
-  document.getElementById('paramLocations').value = locsStr;
-  document.getElementById('paramQty').value = sub.params.qty ?? 1;
-  document.getElementById('paramPartCode').value = sub.params.partCode || '';
-  document.getElementById('paramPartName').value = sub.params.partName || '';
-  document.getElementById('paramPolarity').value = sub.params.polarity || 'NONE';
-  document.getElementById('paramStepCt').value = step.ctManualSec ?? '';
-  document.getElementById('paramToolName').value = sub.params.toolName || '';
-  document.getElementById('paramToolSpec').value = sub.params.toolSpec || '';
-
-  renderCompiledPreview(step);
-}
-
-function renderCompiledPreview(step) {
-  const compiled = compileStepContent(step, state.project);
-  const box = document.getElementById('previewCompiledText');
-  box.innerHTML = compiled.lines
-    .map((ln) => `<div style="margin-bottom:4px;">${escapeHtml(ln.text)}</div>`)
-    .join('');
-
-  document.getElementById('btnResetAutoText').hidden = !step.manualTextOverride;
-
-  if (step.manualTextOverride) {
-    document.getElementById('manualVi').value = step.manualTextOverride.vi || '';
-    document.getElementById('manualZh').value = step.manualTextOverride.zh || '';
-    document.getElementById('manualEn').value = step.manualTextOverride.en || '';
-  } else {
-    document.getElementById('manualVi').value = compiled.instructionsByLang.vi || '';
-    document.getElementById('manualZh').value = compiled.instructionsByLang.zh || '';
-    document.getElementById('manualEn').value = compiled.instructionsByLang.en || '';
-  }
-}
-
-function setActiveAnnotTool(toolName) {
-  annotator?.setTool(toolName);
-  document.querySelectorAll('#annotToolbar .tool-pill').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.tool === toolName);
+function setSheetTool(toolName) {
+  state.sheetTool = toolName;
+  document.querySelectorAll('[data-sheet-tool]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.sheetTool === toolName);
+  });
+  document.querySelectorAll('.moi-sub-canvas').forEach((cvs) => {
+    cvs.classList.toggle('tool-armed', toolName !== 'SELECT');
   });
 }
 
 function renderAll() {
   ensureValidSelection();
-  renderTopBar();
-  renderLeftDock();
+  renderTopRibbon();
+  renderRightDock();
   renderDraftingStage();
-  renderInspector();
 }
 
 // ================= GLOBAL EVENTS =================
 function wireGlobalEvents() {
+  // Top Title Meta (Model · FG P/N · Doc No)
   document.getElementById('metaModel').oninput = (e) => {
     state.project.meta.modelName = e.target.value;
     scheduleSave();
@@ -767,115 +950,32 @@ function wireGlobalEvents() {
     scheduleSave();
     renderDraftingStage();
   };
-  document.getElementById('metaLangMode').onchange = (e) => {
-    state.project.meta.langMode = e.target.value;
+  document.getElementById('metaDocNo').oninput = (e) => {
+    state.project.meta.docNoPrefix = e.target.value;
     scheduleSave();
     renderDraftingStage();
-    syncInspectorValuesOnly();
-  };
-  document.getElementById('metaBadgeMode').onchange = (e) => {
-    state.project.meta.singleImageBadgeMode = e.target.value;
-    reindexProject(state.project);
-    scheduleSave();
-    renderAll();
   };
 
-  // Zoom & Theme & Inspector Collapse
-  document.getElementById('btnZoomOut').onclick = () => {
-    state.zoomPct = Math.max(60, state.zoomPct - 8);
-    renderTopBar();
-    renderDraftingStage();
-  };
-  document.getElementById('btnZoomIn').onclick = () => {
-    state.zoomPct = Math.min(124, state.zoomPct + 8);
-    renderTopBar();
-    renderDraftingStage();
-  };
-  document.getElementById('btnToggleTheme').onclick = () => {
-    const cur = document.documentElement.getAttribute('data-theme');
-    document.documentElement.setAttribute('data-theme', cur === 'light' ? 'dark' : 'light');
-  };
-  document.getElementById('btnToggleInspector').onclick = () => {
-    state.inspectorCollapsed = !state.inspectorCollapsed;
-    renderTopBar();
-  };
-
-  // Dedicated Library Window Openers
-  document.getElementById('btnOpenLibrary').onclick = (e) => {
-    openLibraryDialog(e.currentTarget, null);
-  };
-  document.getElementById('btnEditThisInLib').onclick = (e) => {
-    const sub = getActiveSub();
-    openLibraryDialog(e.currentTarget, sub?.actionLabelId || null);
-  };
-
-  // Project Actions
-  document.getElementById('btnDemoProject').onclick = async () => {
-    await saveGlobalLibraryFromProject(state.project);
-    const demo = buildDemoPthLineProject();
-    await applyGlobalLibraryToProject(demo);
-    state.project = demo;
-    state.activeStationId = null;
-    ensureValidSelection();
-    scheduleSave();
-    renderAll();
-  };
-
-  document.getElementById('btnBlankProject').onclick = async () => {
-    await saveGlobalLibraryFromProject(state.project);
-    const st1 = createStation('Input');
-    const blank = createProject({ stations: [st1] });
-    await applyGlobalLibraryToProject(blank);
-    state.project = blank;
-    state.activeStationId = st1.stationId;
-    ensureValidSelection();
-    scheduleSave();
-    renderAll();
-  };
-
-  document.getElementById('btnExportJson').onclick = () => {
-    const blob = new Blob([JSON.stringify(state.project, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `MOIStudio_${state.project.meta.modelName || 'Line'}.json`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 2000);
-  };
-
-  document.getElementById('btnImportJson').onclick = () => document.getElementById('fileImportJson').click();
-  document.getElementById('fileImportJson').onchange = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      const parsed = JSON.parse(await file.text());
-      if (parsed && Array.isArray(parsed.stations)) {
-        await applyGlobalLibraryToProject(parsed);
-        state.project = reindexProject(parsed);
-        state.activeStationId = null;
-        ensureValidSelection();
-        scheduleSave();
-        renderAll();
+  // Horizontal Excel Sheet Track smooth wheel scroll & chevron buttons
+  const sheetTrack = document.getElementById('excelSheetTrack');
+  sheetTrack.addEventListener(
+    'wheel',
+    (e) => {
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault();
+        sheetTrack.scrollLeft += e.deltaY;
       }
-    } catch {
-      alert('File JSON dự án không hợp lệ.');
-    }
-    e.target.value = '';
+    },
+    { passive: false }
+  );
+  document.getElementById('btnScrollSheetsLeft').onclick = () => {
+    sheetTrack.scrollBy({ left: -220, behavior: 'smooth' });
+  };
+  document.getElementById('btnScrollSheetsRight').onclick = () => {
+    sheetTrack.scrollBy({ left: 220, behavior: 'smooth' });
   };
 
-  document.getElementById('btnPrintPdf').onclick = () => window.print();
-
-  document.getElementById('btnExportXlsx').onclick = async () => {
-    const btn = document.getElementById('btnExportXlsx');
-    btn.disabled = true;
-    try {
-      await exportProjectToXlsx(state.project);
-    } finally {
-      btn.disabled = false;
-    }
-  };
-
-  // Add Station
+  // Add Station on Top Excel Sheet Track
   const handleAddStation = () => {
     const inp = document.getElementById('newStationInput');
     const code = inp.value.trim();
@@ -889,14 +989,255 @@ function wireGlobalEvents() {
     inp.value = '';
     scheduleSave();
     renderAll();
+    setTimeout(() => {
+      sheetTrack.scrollTo({ left: sheetTrack.scrollWidth, behavior: 'smooth' });
+    }, 30);
+    showToast(`Đã thêm sheet công đoạn ${code}`);
   };
-
   document.getElementById('btnAddStation').onclick = handleAddStation;
   document.getElementById('newStationInput').onkeydown = (e) => {
     if (e.key === 'Enter') handleAddStation();
   };
 
-  // Photo Dropzone & Sub-Image Upload
+  // Project Popover Menu
+  const projMenu = document.getElementById('projectDropdown');
+  const btnProjMenu = document.getElementById('btnProjectMenu');
+  btnProjMenu.onclick = (e) => {
+    e.stopPropagation();
+    projMenu.hidden = !projMenu.hidden;
+  };
+  document.addEventListener('click', (e) => {
+    if (!projMenu.hidden && !e.target.closest('#projectDropdown') && !e.target.closest('#btnProjectMenu')) {
+      projMenu.hidden = true;
+    }
+  });
+
+  // Meanee Language Order Reset
+  document.getElementById('btnResetLangOrder').onclick = () => {
+    state.project.meta.langOrder = ['vi', 'zh', 'en'];
+    scheduleSave();
+    renderAll();
+  };
+
+  // Section 1: CÔNG ĐOẠN Controls
+  document.getElementById('editStCode').onchange = (e) => {
+    const station = getActiveStation();
+    if (!station) return;
+    const newCode = e.target.value.trim() || station.stationCode;
+    station.stationCode = newCode;
+    station.family = detectStationFamily(newCode);
+    station.stationTitle = buildDefaultStationTitle(newCode, station.family);
+    scheduleSave();
+    renderAll();
+  };
+  document.getElementById('editStFamily').onchange = (e) => {
+    const station = getActiveStation();
+    if (!station) return;
+    station.family = e.target.value;
+    station.stationTitle = buildDefaultStationTitle(station.stationCode, station.family);
+    scheduleSave();
+    renderAll();
+  };
+  document.getElementById('editStHc').onchange = (e) => {
+    const station = getActiveStation();
+    if (!station) return;
+    station.hc = Math.max(1, Number(e.target.value) || 1);
+    scheduleSave();
+    renderAll();
+  };
+  document.getElementById('editStCtManual').onchange = (e) => {
+    const station = getActiveStation();
+    if (!station) return;
+    const raw = e.target.value.trim();
+    station.ctManualSec = raw === '' ? null : Math.max(0, Number(raw) || 0);
+    scheduleSave();
+    renderAll();
+  };
+  document.getElementById('editStTitleVi').oninput = (e) => {
+    const station = getActiveStation();
+    if (!station) return;
+    station.stationTitle.vi = e.target.value;
+    scheduleSave();
+    renderDraftingStage();
+  };
+  document.getElementById('metaBadgeMode').onchange = (e) => {
+    state.project.meta.singleImageBadgeMode = e.target.value;
+    reindexProject(state.project);
+    scheduleSave();
+    renderAll();
+  };
+
+  document.getElementById('btnMoveStLeft').onclick = () => {
+    const station = getActiveStation();
+    if (!station) return;
+    const idx = state.project.stations.findIndex((s) => s.stationId === station.stationId);
+    if (idx > 0) {
+      const [s] = state.project.stations.splice(idx, 1);
+      state.project.stations.splice(idx - 1, 0, s);
+      reindexProject(state.project);
+      scheduleSave();
+      renderAll();
+    }
+  };
+  document.getElementById('btnMoveStRight').onclick = () => {
+    const station = getActiveStation();
+    if (!station) return;
+    const idx = state.project.stations.findIndex((s) => s.stationId === station.stationId);
+    if (idx >= 0 && idx < state.project.stations.length - 1) {
+      const [s] = state.project.stations.splice(idx, 1);
+      state.project.stations.splice(idx + 1, 0, s);
+      reindexProject(state.project);
+      scheduleSave();
+      renderAll();
+    }
+  };
+  document.getElementById('btnDeleteStation').onclick = () => {
+    const station = getActiveStation();
+    if (!station) return;
+    if (state.project.stations.length <= 1) {
+      station.steps = [];
+    } else {
+      state.project.stations = state.project.stations.filter((s) => s.stationId !== station.stationId);
+    }
+    reindexProject(state.project);
+    ensureValidSelection();
+    scheduleSave();
+    renderAll();
+  };
+
+  // Floating Stage Tools & Zoom
+  document.querySelectorAll('[data-sheet-tool]').forEach((btn) => {
+    btn.onclick = () => setSheetTool(btn.dataset.sheetTool);
+  });
+
+  document.getElementById('btnUndoAnnot').onclick = () => {
+    const sub = getActiveSub();
+    if (!sub || !Array.isArray(sub.annotations) || sub.annotations.length === 0) return;
+    const removed = sub.annotations.pop();
+    if (removed?.type === 'REGION_BOX' && removed.label && Array.isArray(sub.params.locations)) {
+      sub.params.locations = sub.params.locations.filter((l) => l !== removed.label);
+      sub.params.qty = Math.max(1, sub.params.locations.length);
+    }
+    if (removed?.type === 'SEQ_PIN') {
+      const rem = sub.annotations.filter((a) => a.type === 'SEQ_PIN').length;
+      if (rem > 0) sub.params.qty = rem;
+    }
+    scheduleSave();
+    renderAll();
+  };
+
+  document.getElementById('btnClearAnnot').onclick = () => {
+    const sub = getActiveSub();
+    if (!sub) return;
+    sub.annotations = [];
+    scheduleSave();
+    renderAll();
+  };
+
+  document.getElementById('btnZoomOut').onclick = () => {
+    state.zoomPct = Math.max(60, state.zoomPct - 8);
+    renderTopRibbon();
+    renderDraftingStage();
+  };
+  document.getElementById('btnZoomIn').onclick = () => {
+    state.zoomPct = Math.min(126, state.zoomPct + 8);
+    renderTopRibbon();
+    renderDraftingStage();
+  };
+
+  // Library Window Openers
+  document.getElementById('btnOpenLibrary').onclick = (e) => openLibraryDialog(e.currentTarget, null);
+  document.getElementById('btnEditThisInLib').onclick = (e) => {
+    const sub = getActiveSub();
+    openLibraryDialog(e.currentTarget, sub?.actionLabelId || null);
+  };
+
+  // Project Dropdown Actions
+  document.getElementById('btnDemoProject').onclick = async () => {
+    projMenu.hidden = true;
+    await saveGlobalLibraryFromProject(state.project);
+    const demo = buildDemoPthLineProject();
+    await applyGlobalLibraryToProject(demo);
+    state.project = demo;
+    state.activeStationId = null;
+    ensureValidSelection();
+    scheduleSave();
+    renderAll();
+    showToast('Đã nạp lưu trình mẫu 4 công đoạn');
+  };
+
+  document.getElementById('btnBlankProject').onclick = async () => {
+    projMenu.hidden = true;
+    await saveGlobalLibraryFromProject(state.project);
+    const st1 = createStation('A1');
+    const blank = createProject({ stations: [st1] });
+    await applyGlobalLibraryToProject(blank);
+    state.project = blank;
+    state.activeStationId = st1.stationId;
+    ensureValidSelection();
+    scheduleSave();
+    renderAll();
+    showToast('Đã tạo dự án trắng mới');
+  };
+
+  document.getElementById('btnExportJson').onclick = () => {
+    projMenu.hidden = true;
+    const blob = new Blob([JSON.stringify(state.project, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `MOIStudio_${state.project.meta.modelName || 'Line'}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  };
+
+  document.getElementById('btnImportJson').onclick = () => {
+    projMenu.hidden = true;
+    document.getElementById('fileImportJson').click();
+  };
+  document.getElementById('fileImportJson').onchange = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      if (parsed && Array.isArray(parsed.stations)) {
+        await applyGlobalLibraryToProject(parsed);
+        state.project = reindexProject(parsed);
+        state.activeStationId = null;
+        ensureValidSelection();
+        scheduleSave();
+        renderAll();
+        showToast('Đã mở dự án thành công');
+      }
+    } catch {
+      alert('File JSON dự án không hợp lệ.');
+    }
+    e.target.value = '';
+  };
+
+  document.getElementById('btnPrintPdf').onclick = () => {
+    projMenu.hidden = true;
+    window.print();
+  };
+
+  document.getElementById('btnToggleTheme').onclick = () => {
+    projMenu.hidden = true;
+    const cur = document.documentElement.getAttribute('data-theme');
+    document.documentElement.setAttribute('data-theme', cur === 'light' ? 'dark' : 'light');
+  };
+
+  document.getElementById('btnExportXlsx').onclick = async () => {
+    const btn = document.getElementById('btnExportXlsx');
+    btn.disabled = true;
+    try {
+      await exportProjectToXlsx(state.project);
+      showToast('Đã xuất file MOI (.xlsx) hoàn tất');
+    } finally {
+      btn.disabled = false;
+    }
+  };
+
+  // Upload Dropzone in Section 2 ("Nội dung công đoạn")
   const dz = document.getElementById('photoDropzone');
   const fileInp = document.getElementById('fileUploadPhotos');
 
@@ -912,7 +1253,10 @@ function wireGlobalEvents() {
     if (lastAdded) {
       state.activeStepId = lastAdded.step.stepId;
       state.activeSubId = lastAdded.sub.subId;
-      state.inspectorCollapsed = false;
+      // Auto-arm REGION_BOX when dropping into HI/DIP station for effortless boxing
+      if (station.family === 'HI_DIP') {
+        setSheetTool('REGION_BOX');
+      }
     }
     scheduleSave();
     renderAll();
@@ -940,13 +1284,17 @@ function wireGlobalEvents() {
     e.target.value = '';
   };
 
-  // Inspector Bindings
+  // Active Sub-Item Parameter Controls
   document.getElementById('selectActionLabel').onchange = (e) => {
     const step = getActiveStep();
     const sub = getActiveSub(step);
     if (!sub) return;
     applyActionLabelToSubMedia(state.project, sub, e.target.value);
     if (step) step.manualTextOverride = null;
+    const def = findActionLabelById(sub.actionLabelId, state.project);
+    if (def.promptConfig?.focusTool && state.sheetTool !== 'SELECT') {
+      setSheetTool(def.promptConfig.focusTool);
+    }
     scheduleSave();
     renderAll();
   };
@@ -959,14 +1307,8 @@ function wireGlobalEvents() {
     if (step) step.manualTextOverride = null;
     scheduleSave();
     renderDraftingStage();
-    syncInspectorValuesOnly();
+    syncActiveSubInputs(step, sub);
   };
-
-  document.querySelectorAll('#annotToolbar .tool-pill').forEach((btn) => {
-    btn.onclick = () => setActiveAnnotTool(btn.dataset.tool);
-  });
-  document.getElementById('btnUndoAnnot').onclick = () => annotator?.undoLast();
-  document.getElementById('btnClearAnnot').onclick = () => annotator?.clearAll();
 
   const onParamEdit = () => {
     const step = getActiveStep();
@@ -989,10 +1331,9 @@ function wireGlobalEvents() {
     step.ctManualSec = ctRaw === '' ? null : Math.max(0, Number(ctRaw) || 0);
 
     scheduleSave();
-    renderTopBar();
-    renderLeftDock();
+    renderTopRibbon();
+    renderRightDock();
     renderDraftingStage();
-    renderCompiledPreview(step);
   };
 
   [
@@ -1043,7 +1384,7 @@ function wireGlobalEvents() {
   };
 }
 
-// ================= BOOT =================
+// ================= BOOTSTRAP =================
 async function boot() {
   initStaticControls();
   wireGlobalEvents();
@@ -1054,6 +1395,9 @@ async function boot() {
   } catch {
     state.project = buildDemoPthLineProject();
   }
+
+  // Ensure backwards-compatible migration to langOrder array
+  state.project.meta.langOrder = resolveActiveLangOrder(state.project.meta);
 
   ensureValidSelection();
   renderAll();
