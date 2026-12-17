@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MOIStudio — Cửa Sổ Thư Viện Nội Dung (Việt · Trung · Anh)</title>
+  <link rel="stylesheet" href="css/studio.css" />
+</head>
+<body class="standalone-lib-page">
+  <div id="standaloneLibMount" style="width:100%; height:100vh;"></div>
+
+  <script type="module">
+    import { createProject } from './js/core/schema.js';
+    import { loadActiveProject, applyGlobalLibraryToProject, saveActiveProject } from './js/storage/idbStore.js';
+    import { LibraryWindowController } from './js/ui/libraryWindow.js';
+
+    let project = await loadActiveProject();
+    if (!project) {
+      project = createProject();
+      await applyGlobalLibraryToProject(project);
+    }
+
+    const ctrl = new LibraryWindowController(document.getElementById('standaloneLibMount'), {
+      getProject: () => project,
+      onLibraryMutated: () => {
+        saveActiveProject(project).catch(() => {});
+      },
+      onClose: () => window.close(),
+      allowPopout: false
+    });
+    ctrl.render();
+  </script>
+</body>
+</html>
