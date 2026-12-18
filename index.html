@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MOIStudio — Frosted Glass Spatial MOI Studio</title>
+  <title>MOIStudio — Precision Spatial MOI Authoring Studio</title>
   <script>
     try {
       const savedTheme = localStorage.getItem('moi_studio_theme');
@@ -15,19 +15,19 @@
   <link rel="stylesheet" href="css/studio.css" />
 </head>
 <body>
-  <!-- ================= FULL-VIEWPORT SPATIAL CANVAS (~90% DEDICATED TO MOI B4 SHEET) ================= -->
   <div id="spatialViewport" class="spatial-viewport">
 
-    <!-- 1. TOP FLOATING BAR: PURE SINGLE-LINE PROCESS FLOW ONLY (A1 -> A2 -> A3 ... [+]) -->
-    <header class="top-flow-layer" aria-label="Lưu trình công đoạn">
-      <div class="top-flow-island glass-surface">
+    <!-- ================= 1. TOP PLANE: CENTER PROCESS FLOW (A1..An) + TOP-RIGHT COMPACT UTILITIES ================= -->
+    <header class="top-plane">
+      <!-- Top-Center: Process Flow Station Rail (Drag reorder, Double-click rename, Ctrl+C/X/V) -->
+      <div class="top-flow-island glass-surface" aria-label="Lưu trình công đoạn">
         <button id="btnScrollFlowLeft" class="flow-nav-btn" type="button" title="Cuộn lưu trình sang trái">
           <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
         </button>
 
-        <div id="processFlowTrack" class="process-flow-track" role="tablist" aria-label="Các công đoạn trong dây chuyền"></div>
+        <div id="processFlowTrack" class="process-flow-track" role="tablist"></div>
 
-        <button id="btnQuickAddStation" class="flow-add-btn" type="button" title="Thêm công đoạn tiếp theo (Nháy đúp mã trạm để đổi tên)">
+        <button id="btnQuickAddStation" class="flow-add-btn" type="button" title="Thêm công đoạn tiếp theo (Nháy đúp tab để đổi mã · Chuột phải hoặc Ctrl+C/V để sao chép trạm)">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
         </button>
 
@@ -35,368 +35,368 @@
           <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
         </button>
       </div>
-    </header>
 
-    <!-- 2. CENTER EXPANSIVE MOI B4 SHEET STAGE (Click-to-Edit Inline + Direct Photo Annotation + Drag & Drop) -->
-    <main id="draftingScroll" class="drafting-scroll">
-      <div id="draftingStage" class="drafting-stage"></div>
-    </main>
+      <!-- Top-Right: Compact Library, Day/Night, Settings & Export .xlsx -->
+      <div class="top-right-utilities glass-surface">
+        <button id="btnOpenLibrary" class="util-btn" type="button" title="Mở Cửa sổ Thư viện Nội dung 3 ngôn ngữ (Việt · Trung · Anh)">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+            <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
+          </svg>
+          <span>Thư viện</span>
+        </button>
 
-    <!-- 3. BOTTOM FROSTED-GLASS COMMAND DOCK (Mẫu 3 Sequoia Icon Magnification + Mẫu 2 Leica 2-Tier Attached Shelf) -->
-    <footer class="bottom-dock-layer">
-      <div id="commandDockShell" class="command-dock-shell glass-surface">
+        <button id="btnQuickThemeToggle" class="util-icon-btn" type="button" title="Đổi giao diện Day (Mẫu 3 Sequoia Ice) / Night (Mẫu 2 Leica Titanium)">
+          <svg id="iconThemeSun" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" hidden>
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <svg id="iconThemeMoon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+        </button>
 
-        <!-- TIER 2: ATTACHED FROSTED-GLASS EXPANSION SHELF (Mẫu 2 Hardware Shelf — Unfolds flush on top edge) -->
-        <div id="dockShelf" class="dock-shelf" hidden>
-          <!-- SHELF A: MEDIA (+ Ảnh, P.X.Y, OK/NG, Merge/Split) -->
-          <section id="shelfMedia" class="shelf-pane" hidden>
-            <div class="shelf-media-bar">
-              <div class="shelf-upload-actions">
-                <button id="btnAddNewStepPhoto" class="glass-pill pill-accent" type="button">
-                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
-                  <span>Ảnh Step mới</span>
-                </button>
-                <button id="btnAddChainedSubPhoto" class="glass-pill" type="button" title="Ghép thêm ảnh con P.X.Y vào Step đang chọn">
-                  <span>+ Ảnh P.X.Y</span>
-                </button>
-                <button id="btnAddOkSample" class="glass-pill pill-ok" type="button" title="Thêm ảnh mẫu chuẩn OK (cột phải)">
-                  <span>+ OK</span>
-                </button>
-                <button id="btnAddNgSample" class="glass-pill pill-ng" type="button" title="Thêm ảnh mẫu lỗi NG (cột phải)">
-                  <span>+ NG</span>
-                </button>
-              </div>
+        <button id="btnToggleSettingsPopover" class="util-icon-btn" type="button" title="Cài đặt (Ngôn ngữ Meanee, Logo & Bảo hộ PPE, Dự án)">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+        </button>
 
-              <div id="activeStepStructureTools" class="shelf-struct-actions"></div>
-            </div>
+        <button id="btnExportXlsx" class="util-export-btn" type="button" title="Xuất file Excel MOI chuẩn khổ B4 (A1:S55)">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="7 10 12 15 17 10"></polyline>
+            <line x1="12" y1="15" x2="12" y2="3"></line>
+          </svg>
+          <span>Xuất .xlsx</span>
+        </button>
+      </div>
 
-            <!-- Horizontal Text-Only Step & P.X.Y / OK / NG Rail (Zero thumbnail clutter!) -->
-            <div id="stepChipRail" class="step-chip-rail"></div>
-          </section>
-
-          <!-- SHELF B: LABEL & PARAMETERS -->
-          <section id="shelfLabel" class="shelf-pane" hidden>
-            <div id="shelfLabelEmpty" class="shelf-empty-row" hidden>
-              <span>Chưa có ảnh trong công đoạn này.</span>
-              <button id="btnEmptyAddPhoto" class="glass-pill pill-accent" type="button">+ Tải ảnh đầu tiên</button>
-            </div>
-
-            <div id="shelfLabelBody" class="shelf-label-body">
-              <!-- Row 1: Target Badge + Quick Action Label Pills + Role + Library Jump -->
-              <div class="shelf-row-between">
-                <div class="shelf-inline-group">
-                  <span id="activeSubBadgePill" class="target-badge-pill">STEP 1</span>
-                  <select id="selectSubRole" class="glass-select compact" title="Vai trò của ảnh trong Step"></select>
-                </div>
-
-                <div class="shelf-inline-group">
-                  <select id="selectOtherFamilyLabel" class="glass-select compact" title="Chọn nhanh tất cả Label hệ thống"></select>
-                  <button id="btnEditThisInLib" class="glass-pill" type="button" title="Mở Cửa sổ Thư viện 3 ngôn ngữ ngay tại mẫu này">
-                    <span>Thư viện</span>
-                    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17L17 7M7 7h10v10"/></svg>
-                  </button>
-                  <button id="btnToggleMoreParams" class="glass-pill" type="button" title="Mở rộng Dụng cụ, BOM chi tiết & Sửa chữ riêng">
-                    <span>Chi tiết</span>
-                    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
-                  </button>
-                </div>
-              </div>
-
-              <!-- Quick 1-Click Family Label Pills -->
-              <div id="familyLabelPills" class="family-label-pills"></div>
-
-              <!-- Row 2: Slim Core Inputs (Vị trí · SL · Mã liệu · Cực tính) -->
-              <div class="slim-param-row">
-                <label class="slim-field grow-2">
-                  <span>Vị trí</span>
-                  <input id="paramLocations" type="text" placeholder="CN1, EC2..." />
-                </label>
-                <label class="slim-field w-qty">
-                  <span>SL</span>
-                  <input id="paramQty" type="number" min="1" step="1" />
-                </label>
-                <label class="slim-field grow-2">
-                  <span>Mã liệu P/N</span>
-                  <input id="paramPartCode" type="text" placeholder="97402-..." />
-                </label>
-                <label class="slim-field grow-2">
-                  <span>Cực tính</span>
-                  <select id="paramPolarity"></select>
-                </label>
-              </div>
-
-              <!-- Row 3 (Progressive Disclosure): Tool/Spec, Part Name, Step CT & Manual Text Override -->
-              <div id="moreParamsDrawer" class="more-params-drawer" hidden>
-                <div class="slim-param-row">
-                  <label class="slim-field grow-2">
-                    <span>Tên liệu</span>
-                    <input id="paramPartName" type="text" placeholder="Tụ hóa / Cáp..." />
-                  </label>
-                  <label class="slim-field grow-2">
-                    <span>Dụng cụ / Khuôn</span>
-                    <input id="paramToolName" type="text" placeholder="Tô vít điện..." />
-                  </label>
-                  <label class="slim-field grow-2">
-                    <span>Thông số / Lực</span>
-                    <input id="paramToolSpec" type="text" placeholder="1.8±0.2 kgf·cm" />
-                  </label>
-                  <label class="slim-field w-ct">
-                    <span>C.T bước (s)</span>
-                    <input id="paramStepCt" type="number" min="0" step="0.1" placeholder="Tự tính" />
-                  </label>
-                </div>
-
-                <div class="manual-override-block">
-                  <div class="shelf-row-between">
-                    <span class="micro-caption">Sửa chữ riêng cho TextBox này (VI · ZH · EN)</span>
-                    <button id="btnResetAutoText" class="glass-pill pill-warn" type="button" hidden>↺ Theo Thư viện</button>
-                  </div>
-                  <div class="manual-3col">
-                    <textarea id="manualVi" rows="2" placeholder="Tiếng Việt (VI)..."></textarea>
-                    <textarea id="manualZh" rows="2" placeholder="Tiếng Trung (ZH)..."></textarea>
-                    <textarea id="manualEn" rows="2" placeholder="Tiếng Anh (EN)..."></textarea>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <!-- SHELF C: STATION OP & C.T -->
-          <section id="shelfStation" class="shelf-pane" hidden>
-            <div class="station-tuner-row">
-              <label class="slim-field w-code">
-                <span>Mã trạm</span>
-                <input id="editStCode" type="text" />
-              </label>
-
-              <label class="slim-field grow-2">
-                <span>Họ quy trình</span>
-                <select id="editStFamily"></select>
-              </label>
-
-              <div class="slim-stepper">
-                <span class="stepper-lbl">OP (HC)</span>
-                <div class="stepper-ctrl">
-                  <button id="btnOpMinus" type="button">−</button>
-                  <input id="editStHc" type="number" min="1" step="1" />
-                  <button id="btnOpPlus" type="button">+</button>
-                </div>
-              </div>
-
-              <div class="slim-stepper">
-                <span class="stepper-lbl">C.T (Giây)</span>
-                <div class="stepper-ctrl">
-                  <button id="btnCtMinus" type="button">−</button>
-                  <input id="editStCtManual" type="number" min="0" step="0.5" placeholder="Auto" />
-                  <button id="btnCtPlus" type="button">+</button>
-                </div>
-              </div>
-
-              <div class="uph-readout-pill">
-                <span>UPH</span>
-                <strong id="stationUphReadout">0</strong>
-              </div>
-
-              <div class="station-order-btns">
-                <button id="btnMoveStLeft" class="glass-pill" type="button" title="Dời công đoạn lên trước">◀</button>
-                <button id="btnMoveStRight" class="glass-pill" type="button" title="Dời công đoạn ra sau">▶</button>
-                <button id="btnDeleteStation" class="glass-pill pill-ng" type="button" title="Xóa công đoạn này">Xóa</button>
-              </div>
-            </div>
-          </section>
-
-          <!-- SHELF D: SETTINGS (Meanee Language Order, 3-Language Library, Logo/PPE, Day/Night, Project I/O) -->
-          <section id="shelfSettings" class="shelf-pane" hidden>
-            <div class="settings-3zone-grid">
-              <!-- Zone 1: Meanee Ordered Languages & Trilingual Library -->
-              <div class="settings-zone">
-                <div class="shelf-row-between">
-                  <span class="zone-title">Ngôn ngữ (Bật trước viết trước)</span>
-                  <button id="btnResetLangOrder" class="micro-icon-btn" type="button" title="Đặt lại mặc định">↺</button>
-                </div>
-                <div id="meaneeLangBar" class="meanee-lang-pills"></div>
-                <button id="btnOpenLibrary" class="glass-pill pill-accent w-full-btn" type="button">
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
-                    <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
-                  </svg>
-                  <span>Cửa sổ Thư viện (VI · ZH · EN)</span>
-                </button>
-              </div>
-
-              <!-- Zone 2: Header Logo, ESD/RoHS & PPE Safety Icons -->
-              <div class="settings-zone">
-                <div class="shelf-row-between">
-                  <span class="zone-title">Logo &amp; Bảo hộ PPE</span>
-                  <div class="shelf-inline-group">
-                    <button id="btnUploadLogo" class="micro-link-btn" type="button">Ảnh Logo</button>
-                    <button id="btnClearLogo" class="micro-link-btn" type="button">Xóa</button>
-                  </div>
-                </div>
-                <div class="logo-ver-row">
-                  <input id="cfgBrandText" class="slim-direct-input" type="text" placeholder="LITEON®" title="Chữ Logo trên góc trái tờ MOI" />
-                  <input id="cfgVer" class="slim-direct-input ver-w" type="text" placeholder="Ver 1" title="Phiên bản tài liệu (Ver)" />
-                </div>
-                <div class="ppe-chip-grid">
-                  <label class="ppe-chip"><input id="chkEsd" type="checkbox" /><span>ESD</span></label>
-                  <label class="ppe-chip"><input id="chkRohs" type="checkbox" /><span>RoHS</span></label>
-                  <label class="ppe-chip"><input id="chkPpeMask" type="checkbox" /><span>Khẩu trang</span></label>
-                  <label class="ppe-chip"><input id="chkPpeWrist" type="checkbox" /><span>Tĩnh điện</span></label>
-                  <label class="ppe-chip"><input id="chkPpeGloves" type="checkbox" /><span>Găng tay</span></label>
-                  <label class="ppe-chip"><input id="chkPpeGoggles" type="checkbox" /><span>Kính</span></label>
-                </div>
-              </div>
-
-              <!-- Zone 3: Day/Night Mode (Mẫu 3 Sequoia Day vs Mẫu 2 Leica Night) & Project Files -->
-              <div class="settings-zone">
-                <span class="zone-title">Giao diện &amp; Dự án</span>
-                <div class="theme-segmented">
-                  <button id="btnThemeDay" class="theme-seg-btn" type="button">
-                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
-                    <span>Day · Mẫu 3</span>
-                  </button>
-                  <button id="btnThemeNight" class="theme-seg-btn" type="button">
-                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-                    <span>Night · Mẫu 2</span>
-                  </button>
-                </div>
-                <div class="project-action-pills">
-                  <button id="btnDemoProject" class="glass-pill" type="button" title="Nạp dây chuyền mẫu 4 công đoạn">Mẫu 4 trạm</button>
-                  <button id="btnBlankProject" class="glass-pill" type="button" title="Tạo dự án trắng mới">Mới</button>
-                  <button id="btnExportJson" class="glass-pill" type="button" title="Lưu dự án ra file .json">Lưu JSON</button>
-                  <button id="btnImportJson" class="glass-pill" type="button" title="Mở file dự án .json">Mở JSON</button>
-                  <button id="btnPrintPdf" class="glass-pill" type="button" title="In hoặc xuất PDF khổ B4">PDF B4</button>
-                </div>
-              </div>
-            </div>
-          </section>
+      <!-- Top-Right Settings Popover (Meanee Language Order, Logo/PPE, Theme, Project Files) -->
+      <div id="topSettingsPopover" class="top-settings-popover glass-surface" hidden>
+        <div class="settings-section">
+          <div class="row-between">
+            <span class="sec-caption">Thứ tự ngôn ngữ (Bật trước viết trước)</span>
+            <button id="btnResetLangOrder" class="micro-link-btn" type="button" title="Đặt lại mặc định">↺ Mặc định</button>
+          </div>
+          <div id="meaneeLangBar" class="meanee-lang-pills"></div>
         </div>
 
-        <!-- TIER 1: ALWAYS-VISIBLE MAIN COMMAND BAR (Mẫu 3 Sequoia Icon Magnification + Minimal Cues) -->
-        <div class="dock-main-bar">
-          <!-- 1. Add / Manage Photos -->
-          <button id="dockBtnMedia" class="dock-btn dock-btn-media" data-shelf-btn="MEDIA" type="button" data-tip="Thêm ảnh / Gộp tách Step">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+        <div class="settings-section">
+          <div class="row-between">
+            <span class="sec-caption">Logo &amp; Biểu tượng bảo hộ PPE</span>
+            <div class="inline-row">
+              <button id="btnUploadLogo" class="micro-link-btn" type="button">Tải Logo</button>
+              <button id="btnClearLogo" class="micro-link-btn" type="button">Xóa</button>
+            </div>
+          </div>
+          <div class="logo-ver-row">
+            <input id="cfgBrandText" class="slim-direct-input" type="text" placeholder="LITEON®" title="Chữ Logo trên góc trái tờ MOI" />
+            <input id="cfgVer" class="slim-direct-input ver-w" type="text" placeholder="Ver 1" title="Phiên bản tài liệu" />
+          </div>
+          <div class="ppe-chip-grid">
+            <label class="ppe-chip"><input id="chkEsd" type="checkbox" /><span>ESD</span></label>
+            <label class="ppe-chip"><input id="chkRohs" type="checkbox" /><span>RoHS</span></label>
+            <label class="ppe-chip"><input id="chkPpeMask" type="checkbox" /><span>Khẩu trang</span></label>
+            <label class="ppe-chip"><input id="chkPpeWrist" type="checkbox" /><span>Tĩnh điện</span></label>
+            <label class="ppe-chip"><input id="chkPpeGloves" type="checkbox" /><span>Găng tay</span></label>
+            <label class="ppe-chip"><input id="chkPpeGoggles" type="checkbox" /><span>Kính</span></label>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <span class="sec-caption">Chế độ Kính Mờ &amp; Tệp Dự Án</span>
+          <div class="theme-segmented">
+            <button id="btnThemeDay" class="theme-seg-btn" type="button">Day · Mẫu 3</button>
+            <button id="btnThemeNight" class="theme-seg-btn" type="button">Night · Mẫu 2</button>
+          </div>
+          <div class="project-action-pills">
+            <button id="btnDemoProject" class="glass-pill" type="button">Mẫu 4 trạm</button>
+            <button id="btnBlankProject" class="glass-pill" type="button">Dự án mới</button>
+            <button id="btnExportJson" class="glass-pill" type="button">Lưu JSON</button>
+            <button id="btnImportJson" class="glass-pill" type="button">Mở JSON</button>
+            <button id="btnPrintPdf" class="glass-pill" type="button">In / PDF B4</button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- ================= 2. MAIN 3-COLUMN WORKSPACE: LEFT INPUT POOL | CENTER MOI STAGE | RIGHT 2-TAB TRAY ================= -->
+    <div class="workspace-body">
+
+      <!-- LEFT TRAY: GLOBAL INPUT PHOTO ASSET POOL (Shared across ALL stations, Hover Loupe, Drag -> First Dropped First Placed) -->
+      <aside id="leftAssetTray" class="side-tray left-tray glass-surface">
+        <!-- Expanded Header -->
+        <div class="tray-header">
+          <div class="tray-title-group">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" style="color:var(--accent-bright); flex-shrink:0;">
               <rect x="3" y="3" width="18" height="18" rx="3"></rect>
               <circle cx="8.5" cy="8.5" r="1.5"></circle>
               <path d="M21 15l-5-5L5 21"></path>
             </svg>
-            <span class="dock-label">Ảnh</span>
-            <span id="dockPhotoCount" class="dock-count-badge">0</span>
-          </button>
-
-          <!-- 2. Choose Label & Params -->
-          <button id="dockBtnLabel" class="dock-btn dock-btn-wide" data-shelf-btn="LABEL" type="button" data-tip="Chọn Label thao tác & Mã liệu">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"></path>
-              <line x1="7" y1="7" x2="7.01" y2="7"></line>
-            </svg>
-            <span id="dockActiveLabelText" class="dock-label-truncate">Chọn Label</span>
-          </button>
-
-          <span class="dock-sep"></span>
-
-          <!-- 3. Direct-on-Paper Annotation Icon Tiles (Mẫu 3 Pure Hover-Lift Icon Tiles -> Zero word clutter!) -->
-          <button class="dock-icon-tile active" data-sheet-tool="SELECT" type="button" data-tip="Chọn ảnh / Sửa ô trên giấy">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M3 3l7.07 16.97 2.51-7.39 7.39-2.51L3 3z"></path>
-            </svg>
-          </button>
-
-          <button class="dock-icon-tile" data-sheet-tool="REGION_BOX" type="button" data-tip="Khoanh vùng vị trí (CN1, EC2...)">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3" y="3" width="18" height="18" rx="2.5" stroke-dasharray="4 2.5"></rect>
-              <path d="M12 8v8M8 12h8"></path>
-            </svg>
-          </button>
-
-          <button class="dock-icon-tile" data-sheet-tool="SEQ_PIN" type="button" data-tip="Đánh số thứ tự ① ② ③">
-            <span class="pin-glyph">①②</span>
-          </button>
-
-          <button class="dock-icon-tile" data-sheet-tool="LOUPE" type="button" data-tip="Kính lúp phóng đại chi tiết">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="11" cy="11" r="7"></circle>
-              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-              <line x1="11" y1="8" x2="11" y2="14"></line>
-              <line x1="8" y1="11" x2="14" y2="11"></line>
-            </svg>
-          </button>
-
-          <button id="btnUndoAnnot" class="dock-icon-tile" type="button" data-tip="Hoàn tác dấu vừa vẽ">
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M3 7v6h6"></path>
-              <path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"></path>
-            </svg>
-          </button>
-
-          <button id="btnClearAnnot" class="dock-icon-tile" type="button" data-tip="Xóa dấu trên ảnh đang chọn">
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <line x1="18" y1="6" x2="6" y2="18"></line>
-              <line x1="6" y1="6" x2="18" y2="18"></line>
-            </svg>
-          </button>
-
-          <span class="dock-sep"></span>
-
-          <!-- 4. Station OP & C.T -->
-          <button id="dockBtnStation" class="dock-btn dock-btn-mono" data-shelf-btn="STATION" type="button" data-tip="Thiết lập OP (HC), C.T & Mã trạm">
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="9"></circle>
-              <polyline points="12 7 12 12 15 14"></polyline>
-            </svg>
-            <span id="dockStationReadout">1OP · 0s</span>
-          </button>
-
-          <!-- 5. Compact Zoom Pod -->
-          <div class="dock-zoom-pod">
-            <button id="btnZoomOut" class="zoom-step-btn" type="button" title="Thu nhỏ tờ MOI">−</button>
-            <button id="btnZoomFit" class="zoom-pct-btn" type="button" title="Bấm để tự căn vừa khít màn hình">90%</button>
-            <button id="btnZoomIn" class="zoom-step-btn" type="button" title="Phóng to tờ MOI">+</button>
+            <span class="tray-title-text">Khay Ảnh Input</span>
+            <span id="assetPoolCountBadge" class="count-pill">0</span>
           </div>
-
-          <span class="dock-sep"></span>
-
-          <!-- 6. Instant 1-Click Day (Mẫu 3 Sequoia Ice) / Night (Mẫu 2 Leica Titanium) Switcher -->
-          <button id="btnQuickThemeToggle" class="dock-icon-tile" type="button" data-tip="Đổi chế độ Day (Mẫu 3) / Night (Mẫu 2)">
-            <svg id="iconThemeSun" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" hidden>
-              <circle cx="12" cy="12" r="4"></circle>
-              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
-            </svg>
-            <svg id="iconThemeMoon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
-            </svg>
-          </button>
-
-          <!-- 7. Settings (Houses Meanee Languages, Trilingual Library, Logo/PPE, Project JSON/PDF) -->
-          <button id="dockBtnSettings" class="dock-icon-tile" data-shelf-btn="SETTINGS" type="button" data-tip="Cài đặt (Ngôn ngữ, Thư viện, Logo/PPE, Dự án)">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="12" r="3"></circle>
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
-            </svg>
-          </button>
-
-          <!-- 8. Export ISO B4 .xlsx -->
-          <button id="btnExportXlsx" class="dock-export-btn" type="button" title="Xuất file Excel MOI chuẩn khổ B4 (A1:S55)">
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-              <polyline points="7 10 12 15 17 10"></polyline>
-              <line x1="12" y1="15" x2="12" y2="3"></line>
-            </svg>
-            <span>Xuất .xlsx</span>
+          <button id="btnCollapseLeftTray" class="tray-collapse-btn" type="button" title="Thu gọn / Mở rộng Khay ảnh Input">
+            <svg id="iconLeftCollapse" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
           </button>
         </div>
-      </div>
-    </footer>
+
+        <!-- Collapsed Vertical Strip Controls -->
+        <div class="tray-collapsed-strip">
+          <button id="btnCollapsedAddAsset" class="util-icon-btn" type="button" title="Nạp thêm ảnh vào Khay Input">+</button>
+          <span id="assetPoolCountCollapsed" class="count-pill">0</span>
+          <span class="vertical-label">INPUT</span>
+        </div>
+
+        <!-- Expanded Body -->
+        <div class="tray-expanded-body">
+          <div id="assetPoolDropzone" class="pool-upload-box" title="Thả hàng loạt ảnh chụp dây chuyền vào đây để dùng chung cho mọi công đoạn">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+              <polyline points="17 8 12 3 7 8"></polyline>
+              <line x1="12" y1="3" x2="12" y2="15"></line>
+            </svg>
+            <span>+ Nạp ảnh gốc</span>
+          </div>
+
+          <div class="pool-filter-row">
+            <button class="pool-filter-btn active" data-pool-filter="ALL" type="button">Tất cả</button>
+            <button class="pool-filter-btn" data-pool-filter="UNUSED" type="button">Chưa dùng</button>
+          </div>
+
+          <div id="assetPoolGrid" class="asset-pool-grid"></div>
+        </div>
+      </aside>
+
+      <!-- CENTER STAGE: EXPANSIVE ISO B4 MOI SHEET + BOTTOM CONJOINED PILL SEQUENCE BAR -->
+      <main class="center-stage-column">
+        <div id="draftingScroll" class="drafting-scroll">
+          <div id="draftingStage" class="drafting-stage"></div>
+        </div>
+
+        <!-- BOTTOM CONJOINED ROUNDED-PILL SEQUENCE BAR (Drag to Reorder, Drag+Hold to Merge, Press+Hold to Split) -->
+        <footer class="bottom-pill-dock-wrap">
+          <div class="bottom-pill-bar glass-surface">
+            <div id="bottomPillTrack" class="bottom-pill-track" aria-label="Chuỗi viên thuốc ảnh trong công đoạn"></div>
+
+            <button id="btnBottomQuickAddPhoto" class="pill-add-round" type="button" title="Thêm ảnh mới vào cuối công đoạn">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
+          </div>
+        </footer>
+      </main>
+
+      <!-- RIGHT TRAY: 2-TAB DOCK (TAB 1: CÔNG CỤ KHI BẤM CHUỘT TRÁI | TAB 2: CLIPBOARD ẢNH ĐÃ SỬA) -->
+      <aside id="rightInspectorTray" class="side-tray right-tray glass-surface">
+        <div class="tray-header right-tray-header">
+          <button id="btnCollapseRightTray" class="tray-collapse-btn" type="button" title="Thu gọn / Mở rộng Khay bên phải">
+            <svg id="iconRightCollapse" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+          </button>
+
+          <div class="right-tab-switcher">
+            <button id="tabBtnTools" class="right-tab-btn active" data-right-tab="TOOLS" type="button">Công cụ</button>
+            <button id="tabBtnClipboard" class="right-tab-btn" data-right-tab="CLIPBOARD" type="button">
+              <span>Clipboard</span>
+              <span id="clipboardCountBadge" class="count-pill">0</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Collapsed Right Strip -->
+        <div class="tray-collapsed-strip">
+          <button id="btnCollapsedTools" class="util-icon-btn" type="button" title="Mở Tab Công cụ ảnh">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>
+          </button>
+          <button id="btnCollapsedClipboard" class="util-icon-btn" type="button" title="Mở Tab Clipboard ảnh đã sửa">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="9" y="2" width="6" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>
+          </button>
+          <span id="clipboardCountCollapsed" class="count-pill">0</span>
+        </div>
+
+        <!-- Expanded Body -->
+        <div class="tray-expanded-body">
+          <!-- TAB 1: PHOTO TOOLS INSPECTOR (Active on Left-Click of any Photo) -->
+          <section id="rightPaneTools" class="right-pane">
+            <div id="toolsEmptyHint" class="tools-empty-state" hidden>
+              <div>Kéo ảnh từ <strong>Khay Input</strong> bên trái thả vào tờ MOI để bắt đầu.</div>
+              <button id="btnEmptySelectUpload" class="glass-pill pill-accent" type="button">+ Tải ảnh vào trạm</button>
+            </div>
+
+            <div id="toolsActiveBody" class="tools-active-body">
+              <!-- Active Photo Badge & Quick Save to Clipboard -->
+              <div class="row-between">
+                <span id="inspPhotoBadge" class="target-badge-pill">STEP 1</span>
+                <button id="btnSavePhotoToClipboard" class="glass-pill" type="button" title="Lưu ảnh đã chỉnh sửa này vào Tab Clipboard (Ctrl+C)">
+                  <span>+ Lưu Clipboard</span>
+                </button>
+              </div>
+
+              <!-- 1. Direct Annotation Tools -->
+              <div class="insp-group">
+                <span class="sec-caption">Công cụ đánh dấu trên ảnh</span>
+                <div class="draw-tool-grid">
+                  <button class="draw-tool-btn active" data-sheet-tool="SELECT" type="button" title="Chọn ảnh / Sửa chữ trên ô">Chọn</button>
+                  <button class="draw-tool-btn" data-sheet-tool="REGION_BOX" type="button" title="Kéo khoanh vùng vị trí trên ảnh">Khoanh</button>
+                  <button class="draw-tool-btn" data-sheet-tool="SEQ_PIN" type="button" title="Chấm số thứ tự ① ② ③">Số ①②</button>
+                  <button class="draw-tool-btn" data-sheet-tool="LOUPE" type="button" title="Tạo kính lúp phóng đại">Lúp</button>
+                  <button id="btnUndoAnnot" class="draw-tool-btn" type="button" title="Hoàn tác dấu vừa vẽ">↶</button>
+                  <button id="btnClearAnnot" class="draw-tool-btn" type="button" title="Xóa toàn bộ dấu trên ảnh này">✕</button>
+                </div>
+              </div>
+
+              <!-- 2. Photo Role Pills -->
+              <div class="insp-group">
+                <span class="sec-caption">Vai trò ảnh trong Step</span>
+                <div id="roleQuickPills" class="role-pill-grid">
+                  <button type="button" class="role-pill" data-set-role="PRIMARY_ACTION">Chính</button>
+                  <button type="button" class="role-pill" data-set-role="CHAINED_ACTION">P.X.Y</button>
+                  <button type="button" class="role-pill role-ok" data-set-role="OK_SAMPLE">OK</button>
+                  <button type="button" class="role-pill role-ng" data-set-role="NG_SAMPLE">NG</button>
+                </div>
+              </div>
+
+              <!-- 3. Action Label & Library -->
+              <div class="insp-group">
+                <div class="row-between">
+                  <span class="sec-caption">Label thao tác</span>
+                  <button id="btnEditThisInLib" class="micro-link-btn" type="button">Sửa mẫu Thư viện ↗</button>
+                </div>
+                <div id="familyLabelPills" class="family-label-wrap"></div>
+                <select id="selectOtherFamilyLabel" class="glass-select w-full"></select>
+              </div>
+
+              <!-- 4. Core Parameters (Vị trí · SL · C.T · Cực tính · BOM · Dụng cụ) -->
+              <div class="insp-group">
+                <span class="sec-caption">Thông số &amp; C.T</span>
+                <div class="insp-2col">
+                  <label class="insp-field">
+                    <span>Vị trí</span>
+                    <input id="paramLocations" type="text" placeholder="CN1, EC2..." />
+                  </label>
+                  <label class="insp-field">
+                    <span>Số lượng</span>
+                    <input id="paramQty" type="number" min="1" step="1" />
+                  </label>
+                  <label class="insp-field">
+                    <span>C.T bước (s)</span>
+                    <input id="paramStepCt" type="number" min="0" step="0.1" placeholder="Tự tính" />
+                  </label>
+                  <label class="insp-field">
+                    <span>Cực tính</span>
+                    <select id="paramPolarity"></select>
+                  </label>
+                  <label class="insp-field">
+                    <span>Mã liệu P/N</span>
+                    <input id="paramPartCode" type="text" placeholder="97402-..." />
+                  </label>
+                  <label class="insp-field">
+                    <span>Tên liệu</span>
+                    <input id="paramPartName" type="text" placeholder="Tụ hóa / Cáp..." />
+                  </label>
+                  <label class="insp-field">
+                    <span>Dụng cụ</span>
+                    <input id="paramToolName" type="text" placeholder="Tô vít điện..." />
+                  </label>
+                  <label class="insp-field">
+                    <span>Lực / Spec</span>
+                    <input id="paramToolSpec" type="text" placeholder="1.8±0.2 kgf·cm" />
+                  </label>
+                </div>
+              </div>
+
+              <!-- 5. TextBox Manual Override -->
+              <div class="insp-group">
+                <div class="row-between">
+                  <span class="sec-caption">Nội dung ô chữ (VI · ZH · EN)</span>
+                  <div class="inline-row">
+                    <button id="btnResetAutoText" class="micro-link-btn warn-txt" type="button" hidden>↺ Tự động</button>
+                    <button id="btnToggleManualText" class="micro-link-btn" type="button">✎ Sửa riêng</button>
+                  </div>
+                </div>
+                <div id="compiledTextPreview" class="compiled-mini-preview"></div>
+                <div id="manualOverrideDrawer" class="manual-stack" hidden>
+                  <textarea id="manualVi" rows="2" placeholder="Tiếng Việt (VI)..."></textarea>
+                  <textarea id="manualZh" rows="2" placeholder="Tiếng Trung (ZH)..."></textarea>
+                  <textarea id="manualEn" rows="2" placeholder="Tiếng Anh (EN)..."></textarea>
+                </div>
+              </div>
+            </div>
+
+            <!-- Station & Viewport Compact Footer inside Tab 1 -->
+            <div class="station-mini-footer">
+              <div class="row-between">
+                <span class="sec-caption">Trạm <strong id="footerStCode">A1</strong></span>
+                <div class="inline-row">
+                  <button id="btnMoveStLeft" class="micro-link-btn" type="button" title="Dời trạm sang trái">◀</button>
+                  <button id="btnMoveStRight" class="micro-link-btn" type="button" title="Dời trạm sang phải">▶</button>
+                  <button id="btnDeleteStation" class="micro-link-btn danger-txt" type="button" title="Xóa trạm này">Xóa trạm</button>
+                </div>
+              </div>
+              <div class="insp-2col">
+                <label class="insp-field">
+                  <span>Họ trạm</span>
+                  <select id="editStFamily"></select>
+                </label>
+                <label class="insp-field">
+                  <span>OP (HC)</span>
+                  <input id="editStHc" type="number" min="1" step="1" />
+                </label>
+                <label class="insp-field">
+                  <span>C.T Trạm (s)</span>
+                  <input id="editStCtManual" type="number" min="0" step="0.5" placeholder="Tự cộng" />
+                </label>
+                <div class="zoom-mini-box">
+                  <button id="btnZoomOut" type="button">−</button>
+                  <button id="btnZoomFit" type="button" title="Căn vừa màn hình">90%</button>
+                  <button id="btnZoomIn" type="button">+</button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- TAB 2: CLIPBOARD VAULT (Stores Edited Photos & Copied Stations via Drag & Drop or Ctrl+C / Ctrl+X) -->
+          <section id="rightPaneClipboard" class="right-pane" hidden>
+            <div id="clipboardDropTarget" class="clipboard-drop-zone">
+              <div class="font-bold">Kéo thả ảnh đã sửa vào đây</div>
+              <div class="sub-note">Hoặc chọn ảnh / trạm rồi nhấn <code>Ctrl+C</code> / <code>Ctrl+X</code>. Kéo ngược ra tờ MOI để tái sử dụng đầy đủ Label, C.T &amp; vùng khoanh.</div>
+            </div>
+
+            <div class="row-between">
+              <span class="sec-caption">Đã lưu trong Clipboard</span>
+              <button id="btnClearClipboard" class="micro-link-btn" type="button">Xóa hết</button>
+            </div>
+
+            <div id="clipboardVaultList" class="clipboard-vault-list"></div>
+          </section>
+        </div>
+      </aside>
+    </div>
 
     <!-- Hidden File Inputs -->
-    <input id="fileUploadPhotos" type="file" accept="image/*" multiple hidden />
-    <input id="fileSubPhoto" type="file" accept="image/*" multiple hidden />
+    <input id="fileInputPool" type="file" accept="image/*" multiple hidden />
+    <input id="fileDirectStationPhoto" type="file" accept="image/*" multiple hidden />
     <input id="fileUploadLogo" type="file" accept="image/*" hidden />
     <input id="fileImportJson" type="file" accept=".json" hidden />
   </div>
 
-  <!-- Floating Screen-Space Location Input when boxing directly on large MOI sheet -->
+  <!-- ================= HOVER MAGNIFIED LOUPE PREVIEW FOR LEFT INPUT POOL & RIGHT CLIPBOARD ================= -->
+  <div id="assetHoverPreview" class="asset-hover-preview glass-surface" hidden>
+    <img id="hoverPreviewImg" src="" alt="" />
+    <div class="hover-preview-meta">
+      <div id="hoverPreviewTitle" class="hover-title"></div>
+      <div id="hoverPreviewSub" class="hover-sub"></div>
+    </div>
+  </div>
+
+  <!-- ================= ZERO-SCROLL PRIORITY-ORDERED RIGHT-CLICK PHOTO CONTEXT MENU ================= -->
+  <div id="photoContextMenu" class="photo-context-menu glass-surface" hidden></div>
+
+  <!-- ================= COMPACT RIGHT-CLICK STATION CONTEXT MENU (TOP BAR) ================= -->
+  <div id="stationContextMenu" class="station-context-menu glass-surface" hidden></div>
+
+  <!-- Floating Screen-Space Location Input when boxing directly on MOI sheet -->
   <div id="sheetLocPopup" class="floating-sheet-loc-popup glass-surface" hidden>
     <div class="loc-popup-title">Vị trí vừa khoanh (CN1, EC2...):</div>
     <input id="sheetLocInput" type="text" placeholder="Nhập vị trí rồi Enter..." />

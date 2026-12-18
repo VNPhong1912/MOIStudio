@@ -1,16 +1,19 @@
 /**
  * app.js
- * MOIStudio Frosted-Glass Spatial Controller — ISO B4 (353 x 250 mm, A1:S54 + Row 55 Sign-off)
+ * MOIStudio 5-Zone Spatial Studio Controller (Layout 5 Approved Architecture)
+ * 100% Core Logic & OpenXML ISO B4 (A1:S55, 250x353mm) Export Preserved Untouched.
  *
- * UI Architecture (100% Core Logic & OpenXML B4 Export Untouched):
- * - Dual Day/Night Frosted-Glass Themes:
- *     * Day   (data-theme="day")   : Mẫu 3 Sequoia Frost Ice + Connected Segmented Flow Island
- *     * Night (data-theme="night") : Mẫu 2 Leica Smoked Titanium + Amber Rangefinder Flow Rail
- * - Top Floating Bar   : Pure Single-Line Process Flow ONLY (A1 -> A2 -> A3 ... [+]), double-click to rename
- * - Center (~90% Area) : Unobstructed ISO B4 MOI Sheet with Direct-on-Paper Inline Cell Editing,
- *                        Drag-and-Drop Photo Ingestion, and Direct Canvas Annotation
- * - Bottom Command Dock: Mẫu 3 Hover-Magnifying Icon Dock + Mẫu 2 Seamless 2-Tier Attached Shelf
- *                        (Media, Label, OP·CT, and Settings housing Meanee Language Order, Library, Logo/PPE)
+ * 5 Spatial Zones:
+ * 1. Top-Center Process Flow (A1..An, drag reorder, double-click rename, Ctrl+C/X/V, right-click menu)
+ *    + Top-Right Compact Utilities (Thư viện, Day/Night, Cài đặt, Xuất .xlsx)
+ * 2. Left Collapsible Global Input Asset Pool (shared across all stations, hover large preview,
+ *    drag-and-drop onto MOI sheet / pill bar with strict First-Dragged-First-Placed ordering)
+ * 3. Center Expansive ISO B4 MOI Sheet (Direct inline cell editing, canvas WYSIWYG annotation)
+ * 4. Bottom Rounded-Pill Sequence Track (Conjoined capsules: drag reorder, drag+hold merge, press+hold split)
+ * 5. Right Collapsible 2-Tab Dock:
+ *    - Tab 1 (Công cụ): Main photo inspector activated on Left-Click
+ *    - Tab 2 (Clipboard): Edited photo & station vault via Drag & Drop or Ctrl+C / Ctrl+X / Ctrl+V
+ *    + Zero-Scroll Priority-Ordered Right-Click Context Menu directly on Photos
  */
 
 import {
@@ -26,10 +29,12 @@ import {
 } from '../core/labelRegistry.js';
 
 import {
-  SUB_ROLES,
+  uid,
   isOkNgRole,
   createProject,
   createStation,
+  createStep,
+  reindexStation,
   reindexProject,
   addImageToStation,
   mergeStepIntoPrevious,
@@ -38,9 +43,11 @@ import {
 } from '../core/schema.js';
 
 import { compileStepContent } from '../core/clauseCompiler.js';
-import { computeStepCtSec, computeStationMetrics, moveStepAcrossStations } from '../core/lineBalance.js';
+import { computeStepCtSec, computeStationMetrics } from '../core/lineBalance.js';
 import { solveStationPages } from '../core/layoutSolver.js';
 import {
+  idbGet,
+  idbSet,
   saveActiveProject,
   loadActiveProject,
   applyGlobalLibraryToProject,
@@ -56,20 +63,46 @@ import { exportProjectToXlsx } from '../export/xlsxExporter.js';
 import { LibraryWindowController, LIB_SYNC_CHANNEL } from './libraryWindow.js';
 
 const THEME_STORAGE_KEY = 'moi_studio_theme';
+const IDB_POOL_KEY = 'global_asset_pool_v1';
+const IDB_CLIP_KEY = 'global_clipboard_vault_v1';
+
+const FAMILY_SHORT_TABS = [
+  { id: 'INPUT', short: 'IN' },
+  { id: 'HI_DIP', short: 'DIP' },
+  { id: 'WAVE', short: 'WAVE' },
+  { id: 'VI_TU', short: 'VI' },
+  { id: 'ASSEMBLY', short: 'ASSY' },
+  { id: 'TEST', short: 'TEST' },
+  { id: 'PACKING', short: 'PACK' }
+];
 
 const state = {
   project: null,
+  assetPool: [], // [{ assetId, fileName, imageDataUrl, naturalWidth, naturalHeight }]
+  clipboardVault: [], // [{ clipId, itemType: 'PHOTO'|'STATION', title, subtitle, thumbUrl, payload }]
+  poolFilter: 'ALL', // 'ALL' | 'UNUSED'
+  leftCollapsed: false,
+  rightCollapsed: false,
+  rightTab: 'TOOLS', // 'TOOLS' | 'CLIPBOARD'
+  manualDrawerOpen: false,
+
   activeStationId: null,
   activeStepId: null,
   activeSubId: null,
+  selectionFocus: 'PHOTO', // 'PHOTO' | 'STATION'
+
   sheetTool: 'SELECT', // 'SELECT' | 'REGION_BOX' | 'SEQ_PIN' | 'LOUPE'
-  openShelf: null, // null | 'MEDIA' | 'LABEL' | 'STATION' | 'SETTINGS'
-  moreParamsOpen: false,
   renamingStationId: null,
-  pendingSheetGlide: null, // null | 'right' | 'left'
-  zoomPct: 90,
-  pendingSubUploadStepId: null,
-  pendingSubUploadRole: 'CHAINED_ACTION',
+  pendingSheetGlide: null,
+  zoomPct: 86,
+
+  ctxPhotoTarget: null, // { stepId, subId, familyTab }
+  ctxStationId: null,
+
+  dragPayload: null, // { kind: 'POOL_ASSET'|'CLIPBOARD_ITEM'|'STATION_PILL'|'TOP_STATION', ... }
+  mergeHoverStepId: null,
+  mergeArmedStepId: null,
+
   lastModalOpener: null,
   imageCache: new Map(),
   dragBox: null
@@ -77,8 +110,12 @@ const state = {
 
 let libController = null;
 let saveTimer = null;
+let poolSaveTimer = null;
 let toastTimer = null;
+let mergeDwellTimer = null;
+let splitHoldTimer = null;
 
+// ================= BASIC UTILITIES & PERSISTENCE =================
 function showToast(msg) {
   const el = document.getElementById('studioToast');
   if (!el) return;
@@ -90,6 +127,14 @@ function showToast(msg) {
   }, 2200);
 }
 
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 function scheduleSave() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
@@ -97,6 +142,123 @@ function scheduleSave() {
       saveActiveProject(state.project).catch(() => {});
     }
   }, 220);
+}
+
+async function persistPoolsToIdb() {
+  try {
+    const poolMeta = [];
+    for (const a of state.assetPool) {
+      if (a.imageDataUrl) {
+        await idbSet('images', `pool_${a.assetId}`, a.imageDataUrl);
+      }
+      poolMeta.push({
+        assetId: a.assetId,
+        fileName: a.fileName,
+        naturalWidth: a.naturalWidth,
+        naturalHeight: a.naturalHeight
+      });
+    }
+    await idbSet('kv', IDB_POOL_KEY, poolMeta);
+
+    const clipMeta = [];
+    for (const c of state.clipboardVault) {
+      const copy = structuredClone(c);
+      if (copy.thumbUrl) {
+        await idbSet('images', `clip_thumb_${copy.clipId}`, copy.thumbUrl);
+        copy.thumbUrl = '';
+      }
+      if (copy.itemType === 'PHOTO' && copy.payload?.sub?.imageDataUrl) {
+        await idbSet('images', `clip_sub_${copy.clipId}`, copy.payload.sub.imageDataUrl);
+        copy.payload.sub.imageDataUrl = '';
+      }
+      if (copy.itemType === 'STATION' && Array.isArray(copy.payload?.steps)) {
+        for (const stp of copy.payload.steps) {
+          for (const sub of stp.subItems || []) {
+            if (sub.imageDataUrl) {
+              const k = `clip_st_${copy.clipId}_${sub.subId}`;
+              sub._clipImgKey = k;
+              await idbSet('images', k, sub.imageDataUrl);
+              sub.imageDataUrl = '';
+            }
+          }
+        }
+      }
+      clipMeta.push(copy);
+    }
+    await idbSet('kv', IDB_CLIP_KEY, clipMeta);
+  } catch {}
+}
+
+function schedulePoolSave() {
+  clearTimeout(poolSaveTimer);
+  poolSaveTimer = setTimeout(() => {
+    persistPoolsToIdb();
+  }, 260);
+}
+
+async function hydratePoolsFromIdb() {
+  try {
+    const poolMeta = (await idbGet('kv', IDB_POOL_KEY)) || [];
+    const loadedPool = [];
+    for (const m of poolMeta) {
+      const url = await idbGet('images', `pool_${m.assetId}`);
+      if (url) {
+        loadedPool.push({ ...m, imageDataUrl: url });
+      }
+    }
+    state.assetPool = loadedPool;
+
+    const clipMeta = (await idbGet('kv', IDB_CLIP_KEY)) || [];
+    const loadedClips = [];
+    for (const c of clipMeta) {
+      const thumb = await idbGet('images', `clip_thumb_${c.clipId}`);
+      if (thumb) c.thumbUrl = thumb;
+      if (c.itemType === 'PHOTO' && c.payload?.sub) {
+        const subUrl = await idbGet('images', `clip_sub_${c.clipId}`);
+        if (subUrl) c.payload.sub.imageDataUrl = subUrl;
+      } else if (c.itemType === 'STATION' && Array.isArray(c.payload?.steps)) {
+        for (const stp of c.payload.steps) {
+          for (const sub of stp.subItems || []) {
+            if (sub._clipImgKey) {
+              const u = await idbGet('images', sub._clipImgKey);
+              if (u) sub.imageDataUrl = u;
+              delete sub._clipImgKey;
+            }
+          }
+        }
+      }
+      loadedClips.push(c);
+    }
+    state.clipboardVault = loadedClips;
+  } catch {}
+}
+
+function seedAssetPoolFromProjectIfEmpty(project) {
+  if (!project || state.assetPool.length > 0) return;
+  const seen = new Set();
+  for (const st of project.stations || []) {
+    for (const stp of st.steps || []) {
+      for (const sub of stp.subItems || []) {
+        if (!sub.imageDataUrl) continue;
+        const sig = sub.fileName || sub.imageDataUrl.slice(0, 120);
+        if (seen.has(sig)) continue;
+        seen.add(sig);
+        const assetId = uid('pool');
+        sub.params = sub.params || {};
+        sub.params._poolAssetId = assetId;
+        state.assetPool.push({
+          assetId,
+          fileName: sub.fileName || `${st.stationCode}_${sub.badge}.png`,
+          imageDataUrl: sub.imageDataUrl,
+          naturalWidth: sub.naturalWidth || 1280,
+          naturalHeight: sub.naturalHeight || 960
+        });
+      }
+    }
+  }
+  if (state.assetPool.length > 0) {
+    schedulePoolSave();
+  }
 }
 
 function getActiveStation() {
@@ -126,19 +288,13 @@ function ensureValidSelection() {
   state.activeSubId = sub ? sub.subId : null;
 }
 
-function escapeHtml(str) {
-  return String(str ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
 function computeFitZoomPct() {
-  const availW = Math.max(480, window.innerWidth - 64);
-  const availH = Math.max(360, window.innerHeight - 148);
+  const leftW = state.leftCollapsed ? 44 : 184;
+  const rightW = state.rightCollapsed ? 44 : 266;
+  const availW = Math.max(420, window.innerWidth - leftW - rightW - 72);
+  const availH = Math.max(320, window.innerHeight - 132);
   const raw = Math.floor(Math.min(availW / 1120, availH / 793) * 100);
-  return Math.max(54, Math.min(116, raw));
+  return Math.max(48, Math.min(115, raw));
 }
 
 function getCurrentTheme() {
@@ -160,7 +316,6 @@ function syncThemeControls() {
   const sunIcon = document.getElementById('iconThemeSun');
   const moonIcon = document.getElementById('iconThemeMoon');
   if (sunIcon && moonIcon) {
-    // Show Sun when currently in Night mode (click to switch to Day), or Moon when in Day mode
     sunIcon.hidden = isDay;
     moonIcon.hidden = !isDay;
   }
@@ -209,23 +364,260 @@ function readFileAsImageMeta(file) {
   });
 }
 
-function generateNextStationCode() {
+function generateNextStationCode(baseCode = null) {
   const stations = state.project?.stations || [];
   const existing = new Set(stations.map((s) => String(s.stationCode || '').toUpperCase()));
-  const lastCode = String(stations[stations.length - 1]?.stationCode || 'A0').trim();
-  const match = lastCode.match(/^([A-Za-z_-]+)(\d+)$/);
+  const ref = String(baseCode || stations[stations.length - 1]?.stationCode || 'A0').trim();
+  const match = ref.match(/^([A-Za-z_-]+)(\d+)$/);
   if (match) {
     const prefix = match[1].toUpperCase();
     let num = Number(match[2]) + 1;
     while (existing.has(`${prefix}${num}`)) num += 1;
     return `${prefix}${num}`;
   }
+  if (baseCode) {
+    let cp = 2;
+    while (existing.has(`${ref.toUpperCase()}_${cp}`)) cp += 1;
+    return `${ref}_${cp}`;
+  }
   let idx = stations.length + 1;
   while (existing.has(`A${idx}`)) idx += 1;
   return `A${idx}`;
 }
 
-// ================= CONTAIN-FIT GEOMETRY FOR DIRECT SHEET CANVAS ANNOTATION =================
+// ================= DEEP CLONE & ARBITRARY STEP MERGE HELPERS =================
+function deepCloneSubMedia(sub) {
+  const cloned = structuredClone(sub);
+  cloned.subId = uid('sub');
+  cloned.imageAssetId = uid('asset');
+  return cloned;
+}
+
+function deepCloneStation(station) {
+  const cloned = structuredClone(station);
+  cloned.stationId = uid('st');
+  cloned.stationCode = generateNextStationCode(station.stationCode);
+  cloned.steps = (cloned.steps || []).map((stp) => ({
+    ...stp,
+    stepId: uid('stp'),
+    subItems: (stp.subItems || []).map((sub) => deepCloneSubMedia(sub))
+  }));
+  reindexStation(cloned);
+  return cloned;
+}
+
+function mergeStepIntoTarget(station, sourceStepId, targetStepId) {
+  if (!station || !sourceStepId || !targetStepId || sourceStepId === targetStepId) return false;
+  const srcIdx = station.steps.findIndex((s) => s.stepId === sourceStepId);
+  const dstIdx = station.steps.findIndex((s) => s.stepId === targetStepId);
+  if (srcIdx < 0 || dstIdx < 0) return false;
+
+  const srcStep = station.steps[srcIdx];
+  const dstStep = station.steps[dstIdx];
+
+  for (const sub of srcStep.subItems) {
+    if (!isOkNgRole(sub.role) && sub.role === 'PRIMARY_ACTION') {
+      sub.role = 'CHAINED_ACTION';
+    }
+    dstStep.subItems.push(sub);
+  }
+
+  if (dstStep.ctManualSec != null && srcStep.ctManualSec != null) {
+    dstStep.ctManualSec = Number((dstStep.ctManualSec + srcStep.ctManualSec).toFixed(2));
+  }
+  dstStep.manualTextOverride = null;
+  station.steps.splice(srcIdx, 1);
+  reindexStation(station);
+  return true;
+}
+
+function placePoolAssetIntoStation(asset, targetStepId = null) {
+  const station = getActiveStation();
+  if (!station || !asset) return null;
+  const res = addImageToStation(
+    state.project,
+    station.stationId,
+    {
+      imageDataUrl: asset.imageDataUrl,
+      fileName: asset.fileName,
+      naturalWidth: asset.naturalWidth,
+      naturalHeight: asset.naturalHeight
+    },
+    {
+      targetStepId,
+      role: targetStepId ? 'CHAINED_ACTION' : 'PRIMARY_ACTION',
+      params: { _poolAssetId: asset.assetId }
+    }
+  );
+  if (res) {
+    state.activeStepId = res.step.stepId;
+    state.activeSubId = res.sub.subId;
+    state.selectionFocus = 'PHOTO';
+    scheduleSave();
+    renderAll();
+    showToast(
+      targetStepId
+        ? `Đã gộp ảnh vào Step ${res.step.stepNo} (${res.sub.badge})`
+        : `Đã xếp ảnh vào ${station.stationCode} -> ${res.sub.badge}`
+    );
+  }
+  return res;
+}
+
+// ================= CLIPBOARD VAULT (CTRL+C / CTRL+X / CTRL+V & DRAG-DROP) =================
+function savePhotoToClipboard(step, sub, isCut = false) {
+  const station = getActiveStation();
+  if (!station || !step || !sub) return;
+
+  const lbl = findActionLabelById(sub.actionLabelId, state.project);
+  const ctVal = step.ctManualSec ?? lbl.defaultCtSec ?? 6;
+  const locs = Array.isArray(sub.params?.locations) ? sub.params.locations.join(', ') : '';
+  const annCount = (sub.annotations || []).length;
+
+  const item = {
+    clipId: uid('clip'),
+    itemType: 'PHOTO',
+    title: `${lbl.shortName.vi}${locs ? ` (${locs})` : ''}`,
+    subtitle: `${ctVal}s · ${isOkNgRole(sub.role) ? sub.badge : 'Ảnh đã sửa'}${annCount ? ` · ${annCount} dấu` : ''}`,
+    thumbUrl: sub.imageDataUrl || '',
+    payload: {
+      sub: deepCloneSubMedia(sub),
+      stepCtManualSec: step.subItems.length === 1 ? step.ctManualSec : null,
+      manualTextOverride: step.subItems.length === 1 && step.manualTextOverride ? structuredClone(step.manualTextOverride) : null
+    }
+  };
+
+  state.clipboardVault.unshift(item);
+  if (state.clipboardVault.length > 24) state.clipboardVault.length = 24;
+
+  if (isCut) {
+    step.subItems = step.subItems.filter((m) => m.subId !== sub.subId);
+    reindexProject(state.project);
+    ensureValidSelection();
+    scheduleSave();
+  }
+
+  schedulePoolSave();
+  renderAll();
+  showToast(isCut ? 'Đã Cắt (Ctrl+X) ảnh đã sửa vào Clipboard' : 'Đã lưu ảnh đã sửa vào Clipboard');
+}
+
+function saveStationToClipboard(station, isCut = false) {
+  if (!station) return;
+  const metrics = computeStationMetrics(station, state.project);
+  const item = {
+    clipId: uid('clip'),
+    itemType: 'STATION',
+    title: `Trạm ${station.stationCode}`,
+    subtitle: `${station.steps.length} Step · ${station.hc || 1}OP · ${metrics.effectiveCtSec}s`,
+    thumbUrl: station.steps[0]?.subItems?.[0]?.imageDataUrl || '',
+    payload: deepCloneStation(station)
+  };
+
+  state.clipboardVault.unshift(item);
+  if (state.clipboardVault.length > 24) state.clipboardVault.length = 24;
+
+  if (isCut && state.project.stations.length > 1) {
+    state.project.stations = state.project.stations.filter((s) => s.stationId !== station.stationId);
+    reindexProject(state.project);
+    ensureValidSelection();
+    scheduleSave();
+  }
+
+  schedulePoolSave();
+  renderAll();
+  showToast(
+    isCut
+      ? `Đã Cắt (Ctrl+X) công đoạn ${station.stationCode} vào Clipboard`
+      : `Đã sao chép công đoạn ${station.stationCode} vào Clipboard`
+  );
+}
+
+function pasteClipboardItem(clipItem, targetStepId = null) {
+  if (!clipItem) return;
+  if (clipItem.itemType === 'STATION') {
+    const newSt = deepCloneStation(clipItem.payload);
+    const curIdx = state.project.stations.findIndex((s) => s.stationId === state.activeStationId);
+    const insertIdx = curIdx >= 0 ? curIdx + 1 : state.project.stations.length;
+    state.project.stations.splice(insertIdx, 0, newSt);
+    reindexProject(state.project);
+    state.pendingSheetGlide = 'right';
+    state.activeStationId = newSt.stationId;
+    state.activeStepId = null;
+    state.activeSubId = null;
+    ensureValidSelection();
+    scheduleSave();
+    renderAll();
+    showToast(`Đã dán công đoạn ${newSt.stationCode} đầy đủ thuộc tính`);
+    return;
+  }
+
+  const station = getActiveStation();
+  if (!station || !clipItem.payload?.sub) return;
+
+  const clonedSub = deepCloneSubMedia(clipItem.payload.sub);
+
+  if (targetStepId) {
+    const dstStep = station.steps.find((s) => s.stepId === targetStepId);
+    if (dstStep) {
+      if (!isOkNgRole(clonedSub.role)) clonedSub.role = 'CHAINED_ACTION';
+      dstStep.subItems.push(clonedSub);
+      reindexStation(station);
+      state.activeStepId = dstStep.stepId;
+      state.activeSubId = clonedSub.subId;
+      state.selectionFocus = 'PHOTO';
+      scheduleSave();
+      renderAll();
+      showToast(`Đã dán gộp ảnh vào Step ${dstStep.stepNo} (${clonedSub.badge})`);
+      return;
+    }
+  }
+
+  if (!isOkNgRole(clonedSub.role)) clonedSub.role = 'PRIMARY_ACTION';
+  const newStep = createStep([clonedSub], {
+    ctManualSec: clipItem.payload.stepCtManualSec ?? null,
+    manualTextOverride: clipItem.payload.manualTextOverride
+      ? structuredClone(clipItem.payload.manualTextOverride)
+      : null
+  });
+  station.steps.push(newStep);
+  reindexStation(station);
+  state.activeStepId = newStep.stepId;
+  state.activeSubId = clonedSub.subId;
+  state.selectionFocus = 'PHOTO';
+  scheduleSave();
+  renderAll();
+  showToast(`Đã dán ảnh đã sửa vào ${station.stationCode} -> ${clonedSub.badge}`);
+}
+
+// ================= HOVER MAGNIFIED LOUPE PREVIEW =================
+function showHoverPreview(anchorEl, { imageUrl, title, subtitle, side = 'left' }) {
+  const card = document.getElementById('assetHoverPreview');
+  const imgEl = document.getElementById('hoverPreviewImg');
+  if (!card || !imageUrl || state.dragPayload) return;
+
+  imgEl.src = imageUrl;
+  document.getElementById('hoverPreviewTitle').textContent = title || '';
+  document.getElementById('hoverPreviewSub').textContent = subtitle || '';
+
+  const rect = anchorEl.getBoundingClientRect();
+  const left =
+    side === 'left'
+      ? Math.min(window.innerWidth - 350, rect.right + 12)
+      : Math.max(12, rect.left - 348);
+  const top = Math.max(54, Math.min(window.innerHeight - 305, rect.top - 20));
+
+  card.style.left = `${left}px`;
+  card.style.top = `${top}px`;
+  card.hidden = false;
+}
+
+function hideHoverPreview() {
+  const card = document.getElementById('assetHoverPreview');
+  if (card) card.hidden = true;
+}
+
+// ================= CONTAIN-FIT GEOMETRY FOR DIRECT CANVAS ANNOTATION =================
 function computeCanvasContainRect(canvas, img) {
   const rw = canvas.width;
   const rh = canvas.height;
@@ -266,8 +658,8 @@ function openFloatingLocationPopup(boxAnn, sub, screenX, screenY, onCommitted) {
   const btnApply = document.getElementById('btnApplySheetLoc');
   const btnSkip = document.getElementById('btnSkipSheetLoc');
 
-  const clampedX = Math.max(12, Math.min(window.innerWidth - 248, screenX - 30));
-  const clampedY = Math.max(60, Math.min(window.innerHeight - 135, screenY + 12));
+  const clampedX = Math.max(12, Math.min(window.innerWidth - 244, screenX - 30));
+  const clampedY = Math.max(58, Math.min(window.innerHeight - 135, screenY + 12));
   popup.style.left = `${clampedX}px`;
   popup.style.top = `${clampedY}px`;
   popup.hidden = false;
@@ -307,77 +699,324 @@ function openFloatingLocationPopup(boxAnn, sub, screenX, screenY, onCommitted) {
   btnSkip.onclick = () => commit('');
 }
 
-// ================= STATIC INITIALIZATION =================
-function initStaticControls() {
-  const famSel = document.getElementById('editStFamily');
-  famSel.innerHTML = Object.values(STATION_FAMILIES)
-    .map((f) => `<option value="${f.id}">${escapeHtml(f.nameVi)}</option>`)
-    .join('');
+// ================= ZERO-SCROLL PRIORITY-ORDERED RIGHT-CLICK PHOTO CONTEXT MENU =================
+function closeContextMenus() {
+  const pm = document.getElementById('photoContextMenu');
+  const sm = document.getElementById('stationContextMenu');
+  if (pm) pm.hidden = true;
+  if (sm) sm.hidden = true;
+  state.ctxPhotoTarget = null;
+  state.ctxStationId = null;
+}
 
-  const roleSel = document.getElementById('selectSubRole');
-  roleSel.innerHTML = Object.values(SUB_ROLES)
-    .map((r) => `<option value="${r.id}">${escapeHtml(r.label)}</option>`)
-    .join('');
+function openPhotoContextMenu(clientX, clientY, step, sub) {
+  closeContextMenus();
+  hideHoverPreview();
 
-  const dialogEl = document.getElementById('libraryDialog');
-  libController = new LibraryWindowController(document.getElementById('libraryWindowMount'), {
-    getProject: () => state.project,
-    onLibraryMutated: () => {
+  const station = getActiveStation();
+  if (!station || !step || !sub) return;
+
+  state.activeStepId = step.stepId;
+  state.activeSubId = sub.subId;
+  state.selectionFocus = 'PHOTO';
+
+  const activeLbl = findActionLabelById(sub.actionLabelId, state.project);
+  state.ctxPhotoTarget = {
+    stepId: step.stepId,
+    subId: sub.subId,
+    familyTab: activeLbl?.family || station.family || 'ASSEMBLY'
+  };
+
+  renderPhotoContextMenuContent();
+
+  const menu = document.getElementById('photoContextMenu');
+  menu.hidden = false;
+
+  // Measure and clamp strictly inside viewport so user NEVER has to scroll!
+  const mw = menu.offsetWidth || 332;
+  const mh = menu.offsetHeight || 310;
+  const x = Math.max(10, Math.min(window.innerWidth - mw - 10, clientX + 6));
+  const y = Math.max(52, Math.min(window.innerHeight - mh - 10, clientY + 6));
+  menu.style.left = `${x}px`;
+  menu.style.top = `${y}px`;
+
+  renderBottomPillBar();
+  renderRightTray();
+  renderDraftingStage();
+}
+
+function renderPhotoContextMenuContent() {
+  const menu = document.getElementById('photoContextMenu');
+  const target = state.ctxPhotoTarget;
+  const station = getActiveStation();
+  if (!menu || !target || !station) return;
+
+  const step = station.steps.find((s) => s.stepId === target.stepId);
+  const sub = step?.subItems.find((m) => m.subId === target.subId);
+  if (!step || !sub) {
+    closeContextMenus();
+    return;
+  }
+
+  const stepIdx = station.steps.findIndex((s) => s.stepId === step.stepId);
+  const canSplit = step.subItems.length > 1;
+  const canMergePrev = !canSplit && stepIdx > 0;
+
+  const famTab = target.familyTab || station.family || 'ASSEMBLY';
+  const { primary } = getActionLabelsForFamily(famTab, state.project);
+  const visibleLabels = primary.slice(0, 6); // Max 6 in 2x3 grid -> zero vertical overflow!
+
+  const locsStr = Array.isArray(sub.params.locations)
+    ? sub.params.locations.join(', ')
+    : String(sub.params.locations || '');
+  const effCt = computeStepCtSec(step, state.project);
+
+  menu.innerHTML = `
+    <div class="ctx-hdr">
+      <span>Ảnh ${escapeHtml(sub.badge)} · Step ${step.stepNo}</span>
+      <div class="inline-row">
+        <button type="button" class="micro-link-btn" id="ctxJumpLib">Thư viện ↗</button>
+        <button type="button" class="micro-link-btn" id="ctxCloseBtn">✕</button>
+      </div>
+    </div>
+
+    <!-- PRIORITY 1A: Direct Photo Markup Tools -->
+    <div class="ctx-grid-4">
+      <button type="button" class="ctx-btn ${state.sheetTool === 'REGION_BOX' ? 'active' : ''}" data-ctx-tool="REGION_BOX">Khoanh</button>
+      <button type="button" class="ctx-btn ${state.sheetTool === 'SEQ_PIN' ? 'active' : ''}" data-ctx-tool="SEQ_PIN">Số ①②</button>
+      <button type="button" class="ctx-btn ${state.sheetTool === 'LOUPE' ? 'active' : ''}" data-ctx-tool="LOUPE">Kính lúp</button>
+      <button type="button" class="ctx-btn" id="ctxUndoMark">↶ Xóa dấu</button>
+    </div>
+
+    <!-- PRIORITY 1B: Photo Role (STEP / P.X.Y / OK / NG) -->
+    <div class="ctx-grid-4">
+      <button type="button" class="ctx-btn ${sub.role === 'PRIMARY_ACTION' ? 'active' : ''}" data-ctx-role="PRIMARY_ACTION">Chính</button>
+      <button type="button" class="ctx-btn ${sub.role === 'CHAINED_ACTION' ? 'active' : ''}" data-ctx-role="CHAINED_ACTION">P.X.Y</button>
+      <button type="button" class="ctx-btn ${sub.role === 'OK_SAMPLE' ? 'ok-active' : ''}" data-ctx-role="OK_SAMPLE">Mẫu OK</button>
+      <button type="button" class="ctx-btn ${sub.role === 'NG_SAMPLE' ? 'ng-active' : ''}" data-ctx-role="NG_SAMPLE">Mẫu NG</button>
+    </div>
+
+    <!-- PRIORITY 2: Fast Zero-Scroll Action Label Picker (7 Family Micro-Tabs + 2-Col Grid) -->
+    <div class="ctx-fam-tabs">
+      ${FAMILY_SHORT_TABS.map(
+        (f) =>
+          `<button type="button" class="ctx-fam-tab ${f.id === famTab ? 'active' : ''}" data-ctx-fam="${f.id}">${f.short}</button>`
+      ).join('')}
+    </div>
+    <div class="ctx-label-grid">
+      ${visibleLabels
+        .map(
+          (a) =>
+            `<button type="button" class="ctx-btn ${a.id === sub.actionLabelId ? 'active' : ''}" data-ctx-lbl="${a.id}" title="${escapeHtml(a.shortName.vi)}">${escapeHtml(a.shortName.vi)}</button>`
+        )
+        .join('')}
+    </div>
+
+    <!-- PRIORITY 3: Quick Inline Location, C.T Stepper & BOM P/N -->
+    <div class="ctx-inline-inputs">
+      <input id="ctxLocInp" class="ctx-mini-inp" type="text" placeholder="Vị trí (CN1...)" value="${escapeHtml(locsStr)}" title="Vị trí linh kiện / thao tác" />
+      <div class="ctx-ct-stepper" title="Cycle Time (giây)">
+        <button type="button" id="ctxCtMinus">−</button>
+        <span id="ctxCtVal">${effCt}s</span>
+        <button type="button" id="ctxCtPlus">+</button>
+      </div>
+      <input id="ctxPnInp" class="ctx-mini-inp" type="text" placeholder="Mã P/N..." value="${escapeHtml(sub.params.partCode || '')}" title="Mã liệu BOM P/N" />
+    </div>
+
+    <!-- PRIORITY 4: Merge/Split, Clipboard Copy/Cut/Paste & Delete -->
+    <div class="ctx-footer-bar">
+      <button type="button" class="ctx-btn" id="ctxMergeOrSplit" ${!canSplit && !canMergePrev ? 'disabled style="opacity:0.4;"' : ''}>
+        ${canSplit ? '↱ Tách' : '↳ Gộp'}
+      </button>
+      <button type="button" class="ctx-btn" id="ctxCopyBtn" title="Ctrl+C">Copy</button>
+      <button type="button" class="ctx-btn" id="ctxCutBtn" title="Ctrl+X">Cut</button>
+      <button type="button" class="ctx-btn" id="ctxPasteBtn" ${state.clipboardVault.length === 0 ? 'disabled style="opacity:0.4;"' : ''} title="Ctrl+V">Dán</button>
+      <button type="button" class="ctx-btn danger-txt" id="ctxDelBtn">Xóa</button>
+    </div>
+  `;
+
+  menu.querySelector('#ctxCloseBtn').onclick = () => closeContextMenus();
+  menu.querySelector('#ctxJumpLib').onclick = (e) => {
+    closeContextMenus();
+    openLibraryDialog(e.currentTarget, sub.actionLabelId);
+  };
+
+  menu.querySelectorAll('[data-ctx-tool]').forEach((btn) => {
+    btn.onclick = () => {
+      setSheetTool(btn.dataset.ctxTool);
+      closeContextMenus();
+      showToast('Chạm hoặc kéo trực tiếp trên ảnh tờ MOI');
+    };
+  });
+
+  menu.querySelector('#ctxUndoMark').onclick = () => {
+    if (Array.isArray(sub.annotations) && sub.annotations.length > 0) {
+      sub.annotations.pop();
       scheduleSave();
       renderAll();
-    },
-    onClose: () => {
-      if (dialogEl.open) dialogEl.close();
-    },
-    allowPopout: true
-  });
+    }
+    closeContextMenus();
+  };
 
-  dialogEl.addEventListener('click', (e) => {
-    if (e.target === dialogEl && dialogEl.open) dialogEl.close();
-  });
-  dialogEl.addEventListener('close', () => {
-    state.lastModalOpener?.focus?.();
-  });
-
-  if (typeof BroadcastChannel !== 'undefined') {
-    const bc = new BroadcastChannel(LIB_SYNC_CHANNEL);
-    bc.onmessage = async (ev) => {
-      if (ev.data?.type === 'LIB_UPDATED' && state.project) {
-        state.project.labelOverrides = {};
-        state.project.polarityOverrides = {};
-        await applyGlobalLibraryToProject(state.project);
-        renderAll();
-        showToast('Đã đồng bộ nội dung từ Cửa sổ Thư viện');
-      }
+  menu.querySelectorAll('[data-ctx-role]').forEach((btn) => {
+    btn.onclick = () => {
+      sub.role = btn.dataset.ctxRole;
+      reindexProject(state.project);
+      step.manualTextOverride = null;
+      scheduleSave();
+      closeContextMenus();
+      renderAll();
     };
-  }
+  });
 
-  syncThemeControls();
+  menu.querySelectorAll('[data-ctx-fam]').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      state.ctxPhotoTarget.familyTab = btn.dataset.ctxFam;
+      renderPhotoContextMenuContent();
+    };
+  });
+
+  menu.querySelectorAll('[data-ctx-lbl]').forEach((btn) => {
+    btn.onclick = () => {
+      applyActionLabelToSubMedia(state.project, sub, btn.dataset.ctxLbl);
+      step.manualTextOverride = null;
+      scheduleSave();
+      closeContextMenus();
+      renderAll();
+    };
+  });
+
+  const locInp = menu.querySelector('#ctxLocInp');
+  locInp.oninput = () => {
+    sub.params.locations = locInp.value
+      .split(/[,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (sub.params.locations.length > (Number(sub.params.qty) || 1)) {
+      sub.params.qty = sub.params.locations.length;
+    }
+    scheduleSave();
+    renderRightTray();
+    renderDraftingStage();
+  };
+  locInp.onkeydown = (e) => {
+    if (e.key === 'Enter') closeContextMenus();
+  };
+
+  const pnInp = menu.querySelector('#ctxPnInp');
+  pnInp.oninput = () => {
+    sub.params.partCode = pnInp.value.trim();
+    scheduleSave();
+    renderRightTray();
+    renderDraftingStage();
+  };
+  pnInp.onkeydown = (e) => {
+    if (e.key === 'Enter') closeContextMenus();
+  };
+
+  const adjustStepCt = (delta) => {
+    const cur = computeStepCtSec(step, state.project) || 6;
+    step.ctManualSec = Number(Math.max(0.5, cur + delta).toFixed(1));
+    menu.querySelector('#ctxCtVal').textContent = `${step.ctManualSec}s`;
+    scheduleSave();
+    renderRightTray();
+    renderDraftingStage();
+  };
+  menu.querySelector('#ctxCtMinus').onclick = () => adjustStepCt(-0.5);
+  menu.querySelector('#ctxCtPlus').onclick = () => adjustStepCt(0.5);
+
+  menu.querySelector('#ctxMergeOrSplit').onclick = () => {
+    if (canSplit) {
+      splitSubMediaToNewStep(state.project, station.stationId, step.stepId, sub.subId);
+      showToast('Đã tách thành viên ảnh độc lập');
+    } else if (canMergePrev) {
+      mergeStepIntoPrevious(state.project, station.stationId, step.stepId);
+      showToast('Đã gộp lên Step trước thành P.X.Y');
+    }
+    ensureValidSelection();
+    scheduleSave();
+    closeContextMenus();
+    renderAll();
+  };
+
+  menu.querySelector('#ctxCopyBtn').onclick = () => {
+    closeContextMenus();
+    savePhotoToClipboard(step, sub, false);
+  };
+  menu.querySelector('#ctxCutBtn').onclick = () => {
+    closeContextMenus();
+    savePhotoToClipboard(step, sub, true);
+  };
+  menu.querySelector('#ctxPasteBtn').onclick = () => {
+    const topPhoto = state.clipboardVault.find((c) => c.itemType === 'PHOTO') || state.clipboardVault[0];
+    closeContextMenus();
+    pasteClipboardItem(topPhoto);
+  };
+  menu.querySelector('#ctxDelBtn').onclick = () => {
+    step.subItems = step.subItems.filter((m) => m.subId !== sub.subId);
+    reindexProject(state.project);
+    ensureValidSelection();
+    scheduleSave();
+    closeContextMenus();
+    renderAll();
+  };
 }
 
-function openLibraryDialog(openerEl = null, focusActionId = null) {
-  state.lastModalOpener = openerEl || document.activeElement;
-  const dialogEl = document.getElementById('libraryDialog');
-  if (focusActionId) {
-    if (!dialogEl.open) dialogEl.showModal();
-    libController.focusLabelId(focusActionId);
+function openStationContextMenu(clientX, clientY, station) {
+  closeContextMenus();
+  state.ctxStationId = station.stationId;
+  const menu = document.getElementById('stationContextMenu');
+  const hasClipSt = state.clipboardVault.some((c) => c.itemType === 'STATION');
+
+  menu.innerHTML = `
+    <button type="button" class="st-ctx-item" id="stCtxRename"><span>Đổi mã trạm</span><span>✎</span></button>
+    <button type="button" class="st-ctx-item" id="stCtxCopy"><span>Sao chép trạm</span><span>Ctrl+C</span></button>
+    <button type="button" class="st-ctx-item" id="stCtxCut"><span>Cắt trạm</span><span>Ctrl+X</span></button>
+    <button type="button" class="st-ctx-item" id="stCtxPaste" ${!hasClipSt ? 'disabled style="opacity:0.4;"' : ''}><span>Dán trạm sau ô này</span><span>Ctrl+V</span></button>
+    <button type="button" class="st-ctx-item danger-txt" id="stCtxDelete"><span>Xóa trạm ${escapeHtml(station.stationCode)}</span><span>✕</span></button>
+  `;
+  menu.hidden = false;
+  menu.style.left = `${Math.max(10, Math.min(window.innerWidth - 208, clientX))}px`;
+  menu.style.top = `${Math.max(48, clientY + 6)}px`;
+
+  menu.querySelector('#stCtxRename').onclick = () => {
+    closeContextMenus();
+    state.renamingStationId = station.stationId;
+    renderTopProcessFlow();
+  };
+  menu.querySelector('#stCtxCopy').onclick = () => {
+    closeContextMenus();
+    saveStationToClipboard(station, false);
+  };
+  menu.querySelector('#stCtxCut').onclick = () => {
+    closeContextMenus();
+    saveStationToClipboard(station, true);
+  };
+  menu.querySelector('#stCtxPaste').onclick = () => {
+    const clipSt = state.clipboardVault.find((c) => c.itemType === 'STATION');
+    closeContextMenus();
+    pasteClipboardItem(clipSt);
+  };
+  menu.querySelector('#stCtxDelete').onclick = () => {
+    closeContextMenus();
+    deleteStationById(station.stationId);
+  };
+}
+
+function deleteStationById(stationId) {
+  if (state.project.stations.length <= 1) {
+    state.project.stations[0].steps = [];
   } else {
-    libController.render();
-    if (!dialogEl.open) dialogEl.showModal();
+    state.project.stations = state.project.stations.filter((s) => s.stationId !== stationId);
   }
+  reindexProject(state.project);
+  ensureValidSelection();
+  scheduleSave();
+  renderAll();
 }
 
-function refreshPolarityDropdown() {
-  const polMap = getEffectivePolarityOptions(state.project);
-  const polSel = document.getElementById('paramPolarity');
-  const prev = polSel.value;
-  polSel.innerHTML = Object.values(polMap)
-    .map((p) => `<option value="${p.id}">${escapeHtml(p.label)}</option>`)
-    .join('');
-  if (prev && polMap[prev]) polSel.value = prev;
-}
-
-// ================= 1. TOP FLOATING PROCESS FLOW ONLY (A1 -> A2 -> A3 ... [+]) =================
+// ================= ZONE 1: TOP PROCESS FLOW & TOP-RIGHT SETTINGS =================
 function renderTopProcessFlow() {
   const track = document.getElementById('processFlowTrack');
   const stations = state.project.stations;
@@ -388,18 +1027,15 @@ function renderTopProcessFlow() {
       const connector = idx > 0 ? `<span class="flow-connector" aria-hidden="true">──</span>` : '';
 
       if (state.renamingStationId === st.stationId) {
-        return `
-          ${connector}
-          <input id="inlineFlowRenameInput" class="flow-inline-rename" type="text" value="${escapeHtml(st.stationCode)}" />
-        `;
+        return `${connector}<input id="inlineFlowRenameInput" class="flow-inline-rename" type="text" value="${escapeHtml(st.stationCode)}" />`;
       }
 
       return `
         ${connector}
-        <button type="button" role="tab" aria-selected="${isAct}"
+        <button type="button" role="tab" aria-selected="${isAct}" draggable="true"
                 class="flow-station-pill ${isAct ? 'active' : ''}"
                 data-flow-st="${st.stationId}"
-                title="Chạm để chuyển trạm · Nháy đúp để đổi mã trạm">
+                title="Chạm để mở · Kéo đổi chỗ · Nháy đúp đổi mã · Chuột phải hoặc Ctrl+C/X/V sao chép trạm">
           <span class="flow-reticle-dot" aria-hidden="true"></span>
           <span>${escapeHtml(st.stationCode)}</span>
         </button>
@@ -413,7 +1049,6 @@ function renderTopProcessFlow() {
       renameInp.focus();
       renameInp.select();
     }, 10);
-
     const commitRename = () => {
       const target = stations.find((s) => s.stationId === state.renamingStationId);
       const nextCode = renameInp.value.trim();
@@ -426,7 +1061,6 @@ function renderTopProcessFlow() {
       }
       renderAll();
     };
-
     renameInp.onblur = commitRename;
     renameInp.onkeydown = (e) => {
       if (e.key === 'Enter') {
@@ -441,35 +1075,73 @@ function renderTopProcessFlow() {
   }
 
   track.querySelectorAll('[data-flow-st]').forEach((btn) => {
+    const stId = btn.dataset.flowSt;
+    const stationObj = stations.find((s) => s.stationId === stId);
+
     btn.onclick = () => {
-      const nextId = btn.dataset.flowSt;
-      if (nextId === state.activeStationId) return;
+      state.selectionFocus = 'STATION';
+      if (stId === state.activeStationId) return;
       const oldIdx = stations.findIndex((s) => s.stationId === state.activeStationId);
-      const newIdx = stations.findIndex((s) => s.stationId === nextId);
+      const newIdx = stations.findIndex((s) => s.stationId === stId);
       state.pendingSheetGlide = newIdx >= oldIdx ? 'right' : 'left';
-      state.activeStationId = nextId;
+      state.activeStationId = stId;
       state.activeStepId = null;
       state.activeSubId = null;
       ensureValidSelection();
       renderAll();
-      const activePill = track.querySelector('.flow-station-pill.active');
-      activePill?.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
+      track.querySelector('.flow-station-pill.active')?.scrollIntoView({ behavior: 'smooth', inline: 'nearest' });
     };
 
     btn.ondblclick = (e) => {
       e.stopPropagation();
-      state.activeStationId = btn.dataset.flowSt;
-      state.renamingStationId = btn.dataset.flowSt;
-      ensureValidSelection();
+      state.activeStationId = stId;
+      state.renamingStationId = stId;
       renderAll();
     };
-  });
-}
 
-// ================= 2. BOTTOM FROSTED-GLASS COMMAND DOCK & ATTACHED 2-TIER SHELF =================
-function toggleShelf(shelfName) {
-  state.openShelf = state.openShelf === shelfName ? null : shelfName;
-  renderBottomDockAndShelf();
+    btn.oncontextmenu = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      state.activeStationId = stId;
+      state.selectionFocus = 'STATION';
+      ensureValidSelection();
+      renderAll();
+      openStationContextMenu(e.clientX, e.clientY, stationObj);
+    };
+
+    // Drag & Reorder Stations
+    btn.ondragstart = (e) => {
+      state.dragPayload = { kind: 'TOP_STATION', stationId: stId };
+      e.dataTransfer.effectAllowed = 'copyMove';
+      e.dataTransfer.setData('text/plain', stId);
+    };
+    btn.ondragover = (e) => {
+      if (state.dragPayload?.kind === 'TOP_STATION' && state.dragPayload.stationId !== stId) {
+        e.preventDefault();
+        btn.classList.add('drag-over-st');
+      }
+    };
+    btn.ondragleave = () => btn.classList.remove('drag-over-st');
+    btn.ondrop = (e) => {
+      btn.classList.remove('drag-over-st');
+      if (state.dragPayload?.kind !== 'TOP_STATION') return;
+      e.preventDefault();
+      const fromIdx = stations.findIndex((s) => s.stationId === state.dragPayload.stationId);
+      const toIdx = stations.findIndex((s) => s.stationId === stId);
+      state.dragPayload = null;
+      if (fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx) {
+        const [moved] = stations.splice(fromIdx, 1);
+        stations.splice(toIdx, 0, moved);
+        reindexProject(state.project);
+        scheduleSave();
+        renderAll();
+      }
+    };
+    btn.ondragend = () => {
+      state.dragPayload = null;
+      btn.classList.remove('drag-over-st');
+    };
+  });
 }
 
 function renderMeaneeLangBar() {
@@ -481,12 +1153,8 @@ function renderMeaneeLangBar() {
     const rankIdx = activeOrder.indexOf(item.code);
     const isOn = rankIdx >= 0;
     return `
-      <button type="button" class="meanee-lang-btn ${isOn ? 'is-on' : ''}" data-toggle-lang="${item.code}" aria-pressed="${isOn}">
-        ${
-          isOn
-            ? `<span class="lang-rank-badge">${rankIdx + 1}</span>`
-            : `<span class="lang-off-dot"></span>`
-        }
+      <button type="button" class="meanee-lang-btn ${isOn ? 'is-on' : ''}" data-toggle-lang="${item.code}">
+        ${isOn ? `<span class="lang-rank-badge">${rankIdx + 1}</span>` : `<span class="lang-off-dot"></span>`}
         <span>${item.short}</span>
       </button>
     `;
@@ -494,16 +1162,16 @@ function renderMeaneeLangBar() {
 
   bar.querySelectorAll('[data-toggle-lang]').forEach((btn) => {
     btn.onclick = () => {
-      const code = btn.dataset.toggleLang;
-      state.project.meta.langOrder = toggleLanguageInOrder(state.project.meta.langOrder, code);
+      state.project.meta.langOrder = toggleLanguageInOrder(state.project.meta.langOrder, btn.dataset.toggleLang);
       scheduleSave();
       renderMeaneeLangBar();
+      renderRightTray();
       renderDraftingStage();
     };
   });
 }
 
-function syncSettingsControls() {
+function syncSettingsPopoverControls() {
   const m = state.project.meta;
   m.complianceIcons = m.complianceIcons || { esd: true, rohs: true };
   m.ppeIcons = m.ppeIcons || { mask: true, wristStrap: true, gloves: true, goggles: false };
@@ -520,316 +1188,575 @@ function syncSettingsControls() {
   document.getElementById('chkPpeWrist').checked = Boolean(m.ppeIcons.wristStrap);
   document.getElementById('chkPpeGloves').checked = Boolean(m.ppeIcons.gloves);
   document.getElementById('chkPpeGoggles').checked = Boolean(m.ppeIcons.goggles);
+  renderMeaneeLangBar();
   syncThemeControls();
 }
 
-function renderMediaShelf(station) {
-  const step = getActiveStep(station);
-  const sub = getActiveSub(step);
-  const hasSteps = station && station.steps.length > 0;
-
-  document.getElementById('btnAddChainedSubPhoto').disabled = !hasSteps;
-  document.getElementById('btnAddOkSample').disabled = !hasSteps;
-  document.getElementById('btnAddNgSample').disabled = !hasSteps;
-
-  const structEl = document.getElementById('activeStepStructureTools');
-  if (!station || !step || !sub) {
-    structEl.innerHTML = `<span class="micro-caption">Kéo thả ảnh trực tiếp lên tờ giấy MOI</span>`;
-  } else {
-    const stepIdx = station.steps.findIndex((s) => s.stepId === step.stepId);
-    const canMerge = stepIdx > 0;
-    const canSplit = step.subItems.length > 1 && !isOkNgRole(sub.role);
-    structEl.innerHTML = `
-      ${canMerge ? `<button type="button" class="glass-pill" id="btnMergeStepUp" title="Gộp vào Step ${step.stepNo - 1} thành ảnh con P.X.Y">↳ Gộp Step</button>` : ''}
-      ${canSplit ? `<button type="button" class="glass-pill" id="btnSplitSubOut" title="Tách ảnh ${escapeHtml(sub.badge)} thành Step độc lập">↱ Tách Step</button>` : ''}
-      <button type="button" class="glass-pill" id="btnStepMoveUp" title="Đưa Step lên trước">▲</button>
-      <button type="button" class="glass-pill" id="btnStepMoveDown" title="Đưa Step xuống sau">▼</button>
-      <button type="button" class="glass-pill pill-ng" id="btnDeleteActiveSub" title="Xóa ảnh ${escapeHtml(sub.badge)}">✕ Xóa</button>
-    `;
-
-    const btnMerge = document.getElementById('btnMergeStepUp');
-    if (btnMerge) {
-      btnMerge.onclick = () => {
-        mergeStepIntoPrevious(state.project, station.stationId, step.stepId);
-        ensureValidSelection();
-        scheduleSave();
-        renderAll();
-        showToast('Đã gộp thành ảnh con P.X.Y');
-      };
-    }
-
-    const btnSplit = document.getElementById('btnSplitSubOut');
-    if (btnSplit) {
-      btnSplit.onclick = () => {
-        splitSubMediaToNewStep(state.project, station.stationId, step.stepId, sub.subId);
-        ensureValidSelection();
-        scheduleSave();
-        renderAll();
-        showToast('Đã tách thành Step riêng');
-      };
-    }
-
-    document.getElementById('btnStepMoveUp').onclick = () => {
-      if (stepIdx > 0) {
-        moveStepAcrossStations(state.project, station.stationId, step.stepId, station.stationId, stepIdx - 1);
-        scheduleSave();
-        renderAll();
+// ================= ZONE 2: LEFT GLOBAL INPUT ASSET POOL =================
+function computeAssetUsageMap() {
+  const map = new Map(); // assetId -> Set(stationCode)
+  for (const st of state.project?.stations || []) {
+    for (const stp of st.steps || []) {
+      for (const sub of stp.subItems || []) {
+        let matchedId = sub.params?._poolAssetId || null;
+        if (!matchedId && sub.fileName) {
+          const found = state.assetPool.find((a) => a.fileName === sub.fileName);
+          if (found) matchedId = found.assetId;
+        }
+        if (matchedId) {
+          if (!map.has(matchedId)) map.set(matchedId, new Set());
+          map.get(matchedId).add(st.stationCode);
+        }
       }
-    };
-
-    document.getElementById('btnStepMoveDown').onclick = () => {
-      if (stepIdx >= 0 && stepIdx < station.steps.length - 1) {
-        moveStepAcrossStations(state.project, station.stationId, step.stepId, station.stationId, stepIdx + 1);
-        scheduleSave();
-        renderAll();
-      }
-    };
-
-    document.getElementById('btnDeleteActiveSub').onclick = () => {
-      step.subItems = step.subItems.filter((m) => m.subId !== sub.subId);
-      reindexProject(state.project);
-      ensureValidSelection();
-      scheduleSave();
-      renderAll();
-    };
+    }
   }
+  return map;
+}
 
-  const rail = document.getElementById('stepChipRail');
-  if (!hasSteps) {
-    rail.innerHTML = `<span class="micro-caption">Công đoạn <strong>${escapeHtml(station?.stationCode || '')}</strong> chưa có ảnh thao tác.</span>`;
+function renderLeftAssetPool() {
+  const tray = document.getElementById('leftAssetTray');
+  tray.classList.toggle('is-collapsed', state.leftCollapsed);
+
+  const total = state.assetPool.length;
+  document.getElementById('assetPoolCountBadge').textContent = total;
+  document.getElementById('assetPoolCountCollapsed').textContent = total;
+
+  document.querySelectorAll('[data-pool-filter]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.poolFilter === state.poolFilter);
+  });
+
+  const usageMap = computeAssetUsageMap();
+  const filtered =
+    state.poolFilter === 'UNUSED'
+      ? state.assetPool.filter((a) => !usageMap.has(a.assetId))
+      : state.assetPool;
+
+  const grid = document.getElementById('assetPoolGrid');
+  if (filtered.length === 0) {
+    grid.innerHTML = `
+      <div style="grid-column: 1 / -1; padding: 14px 6px; text-align: center; color: var(--text-muted); font-size: 10.5px; line-height: 1.4;">
+        ${
+          total === 0
+            ? 'Nạp toàn bộ ảnh chụp dây chuyền vào đây để kéo thả sang bất kỳ công đoạn nào (Kéo trước xếp trước).'
+            : 'Tất cả ảnh trong khay đã được sử dụng.'
+        }
+      </div>
+    `;
     return;
   }
 
-  rail.innerHTML = station.steps
-    .map((stp) => {
-      const isStepAct = stp.stepId === state.activeStepId;
-      const ctVal = computeStepCtSec(stp, state.project);
-      const chips = stp.subItems
-        .map((m) => {
-          const isSubAct = m.subId === state.activeSubId;
-          const roleCls = m.role === 'OK_SAMPLE' ? 'is-ok' : m.role === 'NG_SAMPLE' ? 'is-ng' : '';
-          return `
-            <button type="button" class="sub-chip ${roleCls} ${isSubAct ? 'active' : ''}"
-                    data-pick-step="${stp.stepId}" data-pick-sub="${m.subId}">
-              ${escapeHtml(m.badge)}
-            </button>
-          `;
-        })
-        .join('');
-
+  grid.innerHTML = filtered
+    .map((asset) => {
+      const usedStations = usageMap.has(asset.assetId) ? [...usageMap.get(asset.assetId)] : [];
       return `
-        <div class="step-pod ${isStepAct ? 'active' : ''}">
-          <span class="step-pod-tag">S${stp.stepNo} · ${ctVal}s</span>
-          ${chips}
+        <div class="asset-thumb-card" draggable="true" data-pool-id="${asset.assetId}" title="Kéo thả vào trang MOI (Kéo trước xếp trước) · Nháy đúp để thêm nhanh">
+          <img src="${asset.imageDataUrl}" alt="${escapeHtml(asset.fileName)}" loading="lazy" />
+          ${usedStations.length > 0 ? `<span class="asset-used-tag">✓ ${escapeHtml(usedStations.join(','))}</span>` : ''}
+          <button type="button" class="asset-card-del" data-del-pool="${asset.assetId}" title="Xóa khỏi khay Input">✕</button>
         </div>
       `;
     })
     .join('');
 
-  rail.querySelectorAll('[data-pick-sub]').forEach((btn) => {
-    btn.onclick = () => {
-      state.activeStepId = btn.dataset.pickStep;
-      state.activeSubId = btn.dataset.pickSub;
-      renderAll();
+  grid.querySelectorAll('[data-pool-id]').forEach((card) => {
+    const asset = state.assetPool.find((a) => a.assetId === card.dataset.poolId);
+    if (!asset) return;
+    const usedStations = usageMap.has(asset.assetId) ? [...usageMap.get(asset.assetId)] : [];
+
+    card.onmouseenter = () => {
+      showHoverPreview(card, {
+        imageUrl: asset.imageDataUrl,
+        title: asset.fileName || 'Ảnh gốc Input',
+        subtitle:
+          usedStations.length > 0
+            ? `Đang dùng tại: ${usedStations.join(', ')} · Kéo thả để dùng tiếp`
+            : `${asset.naturalWidth}×${asset.naturalHeight} · Kéo thả sang trang MOI`,
+        side: 'left'
+      });
+    };
+    card.onmouseleave = hideHoverPreview;
+
+    card.ondblclick = () => {
+      hideHoverPreview();
+      placePoolAssetIntoStation(asset, null);
+    };
+
+    card.ondragstart = (e) => {
+      hideHoverPreview();
+      state.dragPayload = { kind: 'POOL_ASSET', assetId: asset.assetId };
+      e.dataTransfer.effectAllowed = 'copy';
+      e.dataTransfer.setData('text/plain', asset.assetId);
+    };
+    card.ondragend = () => {
+      state.dragPayload = null;
+    };
+  });
+
+  grid.querySelectorAll('[data-del-pool]').forEach((delBtn) => {
+    delBtn.onclick = (e) => {
+      e.stopPropagation();
+      hideHoverPreview();
+      state.assetPool = state.assetPool.filter((a) => a.assetId !== delBtn.dataset.delPool);
+      schedulePoolSave();
+      renderLeftAssetPool();
     };
   });
 }
 
-function renderLabelShelf(station) {
-  refreshPolarityDropdown();
-  const step = getActiveStep(station);
-  const sub = getActiveSub(step);
+// ================= ZONE 4: BOTTOM CONJOINED ROUNDED-PILL SEQUENCE BAR =================
+function clearPillTimers() {
+  clearTimeout(mergeDwellTimer);
+  clearTimeout(splitHoldTimer);
+  state.mergeHoverStepId = null;
+  state.mergeArmedStepId = null;
+}
 
-  const emptyRow = document.getElementById('shelfLabelEmpty');
-  const bodyEl = document.getElementById('shelfLabelBody');
-
-  if (!station || !step || !sub) {
-    emptyRow.hidden = false;
-    bodyEl.hidden = true;
+function renderBottomPillBar() {
+  const track = document.getElementById('bottomPillTrack');
+  const station = getActiveStation();
+  if (!station || station.steps.length === 0) {
+    track.innerHTML = `<span style="padding: 0 10px; font-size: 11px; color: var(--text-muted);">Kéo ảnh từ Khay Input thả vào tờ MOI (Kéo trước xếp trước)</span>`;
     return;
   }
 
-  emptyRow.hidden = true;
-  bodyEl.hidden = false;
+  track.innerHTML = station.steps
+    .map((stp) => {
+      const isGrouped = stp.subItems.length > 1;
 
-  document.getElementById('activeSubBadgePill').textContent = sub.badge;
-  document.getElementById('selectSubRole').value = sub.role || 'PRIMARY_ACTION';
+      const renderPill = (sub) => {
+        const isAct = sub.subId === state.activeSubId;
+        const roleCls = sub.role === 'OK_SAMPLE' ? 'is-ok' : sub.role === 'NG_SAMPLE' ? 'is-ng' : '';
+        const lbl = findActionLabelById(sub.actionLabelId, state.project);
+        const textTag = isGrouped
+          ? sub.badge
+          : `${stp.stepNo} · ${isOkNgRole(sub.role) ? sub.badge : lbl.shortName.vi}`;
+        const tip = isGrouped
+          ? 'Nhấn giữ 0.5s để Tách rời · Chuột phải mở Menu · Kéo sang Clipboard để lưu'
+          : 'Kéo thả đổi chỗ · Kéo giữ đè 0.45s lên viên khác để Gộp · Chuột phải mở Menu';
 
-  const { primary, others } = getActionLabelsForFamily(station.family, state.project);
-  const famName = STATION_FAMILIES[station.family]?.nameVi || station.family;
+        return `
+          <div class="photo-pill ${roleCls} ${isAct ? 'active' : ''}"
+               draggable="true"
+               data-pill-step="${stp.stepId}"
+               data-pill-sub="${sub.subId}"
+               data-is-grouped="${isGrouped ? '1' : '0'}"
+               title="${tip}">
+            ${sub.imageDataUrl ? `<img class="pill-thumb-dot" src="${sub.imageDataUrl}" alt="" />` : ''}
+            <span>${escapeHtml(textTag)}</span>
+          </div>
+        `;
+      };
 
-  // Quick 1-Click Family Label Pills
-  const pillsHost = document.getElementById('familyLabelPills');
-  pillsHost.innerHTML = primary
-    .map((a) => {
-      const isAct = a.id === sub.actionLabelId;
+      if (isGrouped) {
+        return `
+          <div class="pill-group-capsule" data-drop-step="${stp.stepId}">
+            <span class="pill-group-num">#${stp.stepNo}</span>
+            ${stp.subItems.map(renderPill).join('')}
+          </div>
+        `;
+      }
+
+      return `<div data-drop-step="${stp.stepId}" style="display:inline-flex;">${renderPill(stp.subItems[0])}</div>`;
+    })
+    .join('');
+
+  // Bind Left-Click, Right-Click, Press+Hold to Split, and Dragstart on every Pill
+  track.querySelectorAll('[data-pill-sub]').forEach((pillEl) => {
+    const stepId = pillEl.dataset.pillStep;
+    const subId = pillEl.dataset.pillSub;
+    const isGrouped = pillEl.dataset.isGrouped === '1';
+    const stp = station.steps.find((s) => s.stepId === stepId);
+    const sub = stp?.subItems.find((m) => m.subId === subId);
+
+    pillEl.onclick = (e) => {
+      e.stopPropagation();
+      state.activeStepId = stepId;
+      state.activeSubId = subId;
+      state.selectionFocus = 'PHOTO';
+      state.rightTab = 'TOOLS';
+      renderAll();
+    };
+
+    pillEl.oncontextmenu = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      clearTimeout(splitHoldTimer);
+      pillEl.classList.remove('splitting-hold');
+      openPhotoContextMenu(e.clientX, e.clientY, stp, sub);
+    };
+
+    // Press & Hold (~520ms) on any grouped pill to SPLIT out!
+    pillEl.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || !isGrouped) return;
+      clearTimeout(splitHoldTimer);
+      pillEl.classList.add('splitting-hold');
+      splitHoldTimer = setTimeout(() => {
+        pillEl.classList.remove('splitting-hold');
+        const ok = splitSubMediaToNewStep(state.project, station.stationId, stepId, subId);
+        if (ok) {
+          ensureValidSelection();
+          scheduleSave();
+          renderAll();
+          showToast('Đã bắt tách thành viên thuốc ảnh độc lập');
+        }
+      }, 520);
+    });
+
+    const cancelSplitHold = () => {
+      clearTimeout(splitHoldTimer);
+      pillEl.classList.remove('splitting-hold');
+    };
+    pillEl.addEventListener('pointerup', cancelSplitHold);
+    pillEl.addEventListener('pointerleave', cancelSplitHold);
+    pillEl.addEventListener('pointercancel', cancelSplitHold);
+
+    pillEl.ondragstart = (e) => {
+      cancelSplitHold();
+      state.dragPayload = {
+        kind: 'STATION_PILL',
+        stationId: station.stationId,
+        stepId,
+        subId
+      };
+      e.dataTransfer.effectAllowed = 'copyMove';
+      e.dataTransfer.setData('text/plain', subId);
+    };
+
+    pillEl.ondragend = () => {
+      clearPillTimers();
+      state.dragPayload = null;
+      track.querySelectorAll('.merge-dwell-active').forEach((el) => el.classList.remove('merge-dwell-active'));
+    };
+  });
+
+  // Bind Drag+Hold (~450ms) to MERGE vs Quick Drop to REORDER on Step targets
+  track.querySelectorAll('[data-drop-step]').forEach((dropWrap) => {
+    const targetStepId = dropWrap.dataset.dropStep;
+
+    dropWrap.ondragenter = (e) => {
+      const p = state.dragPayload;
+      if (!p) return;
+      if (p.kind === 'STATION_PILL' && p.stepId === targetStepId) return;
+      e.preventDefault();
+
+      if (state.mergeHoverStepId !== targetStepId) {
+        clearTimeout(mergeDwellTimer);
+        track.querySelectorAll('.merge-dwell-active').forEach((el) => el.classList.remove('merge-dwell-active'));
+        state.mergeHoverStepId = targetStepId;
+        state.mergeArmedStepId = null;
+
+        mergeDwellTimer = setTimeout(() => {
+          state.mergeArmedStepId = targetStepId;
+          dropWrap.classList.add('merge-dwell-active');
+        }, 430);
+      }
+    };
+
+    dropWrap.ondragover = (e) => {
+      const p = state.dragPayload;
+      if (!p || p.kind === 'TOP_STATION') return;
+      e.preventDefault();
+    };
+
+    dropWrap.ondragleave = (e) => {
+      if (!dropWrap.contains(e.relatedTarget)) {
+        if (state.mergeHoverStepId === targetStepId) {
+          clearTimeout(mergeDwellTimer);
+          state.mergeHoverStepId = null;
+          state.mergeArmedStepId = null;
+        }
+        dropWrap.classList.remove('merge-dwell-active');
+      }
+    };
+
+    dropWrap.ondrop = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const p = state.dragPayload;
+      const shouldMerge = state.mergeArmedStepId === targetStepId;
+      clearPillTimers();
+      dropWrap.classList.remove('merge-dwell-active');
+      state.dragPayload = null;
+      if (!p) return;
+
+      if (p.kind === 'POOL_ASSET') {
+        const asset = state.assetPool.find((a) => a.assetId === p.assetId);
+        placePoolAssetIntoStation(asset, shouldMerge ? targetStepId : null);
+        return;
+      }
+
+      if (p.kind === 'CLIPBOARD_ITEM') {
+        const clip = state.clipboardVault.find((c) => c.clipId === p.clipId);
+        pasteClipboardItem(clip, shouldMerge ? targetStepId : null);
+        return;
+      }
+
+      if (p.kind === 'STATION_PILL') {
+        if (p.stepId === targetStepId) return;
+
+        if (shouldMerge) {
+          // If dragging 1 subItem out of a multi-sub step, split it first or move sub directly
+          const srcStep = station.steps.find((s) => s.stepId === p.stepId);
+          const dstStep = station.steps.find((s) => s.stepId === targetStepId);
+          if (!srcStep || !dstStep) return;
+
+          if (srcStep.subItems.length > 1) {
+            const subIdx = srcStep.subItems.findIndex((m) => m.subId === p.subId);
+            if (subIdx >= 0) {
+              const [movedSub] = srcStep.subItems.splice(subIdx, 1);
+              if (!isOkNgRole(movedSub.role)) movedSub.role = 'CHAINED_ACTION';
+              dstStep.subItems.push(movedSub);
+              reindexStation(station);
+              state.activeStepId = dstStep.stepId;
+              state.activeSubId = movedSub.subId;
+            }
+          } else {
+            mergeStepIntoTarget(station, p.stepId, targetStepId);
+            state.activeStepId = dstStep.stepId;
+          }
+          scheduleSave();
+          renderAll();
+          showToast('Đã kéo gộp thành cụm viên thuốc P.X.Y');
+        } else {
+          // Fast drop -> Reorder Steps!
+          const fromIdx = station.steps.findIndex((s) => s.stepId === p.stepId);
+          const toIdx = station.steps.findIndex((s) => s.stepId === targetStepId);
+          if (fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx) {
+            const [moved] = station.steps.splice(fromIdx, 1);
+            station.steps.splice(toIdx, 0, moved);
+            reindexStation(station);
+            scheduleSave();
+            renderAll();
+          }
+        }
+      }
+    };
+  });
+}
+
+// ================= ZONE 5: RIGHT 2-TAB DOCK (TAB 1: TOOLS | TAB 2: CLIPBOARD) =================
+function refreshPolarityDropdown() {
+  const polMap = getEffectivePolarityOptions(state.project);
+  const polSel = document.getElementById('paramPolarity');
+  const prev = polSel.value;
+  polSel.innerHTML = Object.values(polMap)
+    .map((p) => `<option value="${p.id}">${escapeHtml(p.label)}</option>`)
+    .join('');
+  if (prev && polMap[prev]) polSel.value = prev;
+}
+
+function renderRightTray() {
+  const tray = document.getElementById('rightInspectorTray');
+  tray.classList.toggle('is-collapsed', state.rightCollapsed);
+
+  const clipCount = state.clipboardVault.length;
+  document.getElementById('clipboardCountBadge').textContent = clipCount;
+  document.getElementById('clipboardCountCollapsed').textContent = clipCount;
+
+  document.getElementById('tabBtnTools').classList.toggle('active', state.rightTab === 'TOOLS');
+  document.getElementById('tabBtnClipboard').classList.toggle('active', state.rightTab === 'CLIPBOARD');
+
+  document.getElementById('rightPaneTools').hidden = state.rightTab !== 'TOOLS';
+  document.getElementById('rightPaneClipboard').hidden = state.rightTab !== 'CLIPBOARD';
+
+  const station = getActiveStation();
+
+  if (state.rightTab === 'TOOLS') {
+    refreshPolarityDropdown();
+
+    // Station Footer
+    if (station) {
+      const metrics = computeStationMetrics(station, state.project);
+      document.getElementById('footerStCode').textContent = station.stationCode;
+      document.getElementById('editStFamily').value = station.family || 'ASSEMBLY';
+      if (document.activeElement !== document.getElementById('editStHc')) {
+        document.getElementById('editStHc').value = station.hc || 1;
+      }
+      if (document.activeElement !== document.getElementById('editStCtManual')) {
+        document.getElementById('editStCtManual').value = station.ctManualSec ?? '';
+        document.getElementById('editStCtManual').placeholder = `${metrics.effectiveCtSec}s`;
+      }
+    }
+    document.getElementById('btnZoomFit').textContent = `${state.zoomPct}%`;
+
+    const step = getActiveStep(station);
+    const sub = getActiveSub(step);
+    const emptyEl = document.getElementById('toolsEmptyHint');
+    const bodyEl = document.getElementById('toolsActiveBody');
+
+    if (!station || !step || !sub) {
+      emptyEl.hidden = false;
+      bodyEl.hidden = true;
+      return;
+    }
+
+    emptyEl.hidden = true;
+    bodyEl.hidden = false;
+
+    document.getElementById('inspPhotoBadge').textContent = `${sub.badge} · Step ${step.stepNo}`;
+
+    document.querySelectorAll('[data-sheet-tool]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.sheetTool === state.sheetTool);
+    });
+
+    document.querySelectorAll('[data-set-role]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.setRole === sub.role);
+    });
+
+    const { primary, others } = getActionLabelsForFamily(station.family, state.project);
+    const famName = STATION_FAMILIES[station.family]?.nameVi || station.family;
+
+    const famPillsEl = document.getElementById('familyLabelPills');
+    famPillsEl.innerHTML = primary
+      .map(
+        (a) =>
+          `<button type="button" class="lbl-choice-pill ${a.id === sub.actionLabelId ? 'active' : ''}" data-quick-lbl="${a.id}">${escapeHtml(a.shortName.vi)}</button>`
+      )
+      .join('');
+    famPillsEl.querySelectorAll('[data-quick-lbl]').forEach((btn) => {
+      btn.onclick = () => {
+        applyActionLabelToSubMedia(state.project, sub, btn.dataset.quickLbl);
+        step.manualTextOverride = null;
+        scheduleSave();
+        renderAll();
+      };
+    });
+
+    document.getElementById('selectOtherFamilyLabel').innerHTML = `
+      <optgroup label="${escapeHtml(famName)}">
+        ${primary.map((a) => `<option value="${a.id}" ${a.id === sub.actionLabelId ? 'selected' : ''}>${escapeHtml(a.shortName.vi)}</option>`).join('')}
+      </optgroup>
+      <optgroup label="Họ quy trình khác">
+        ${others.map((a) => `<option value="${a.id}" ${a.id === sub.actionLabelId ? 'selected' : ''}>[${a.family}] ${escapeHtml(a.shortName.vi)}</option>`).join('')}
+      </optgroup>
+    `;
+
+    const locsStr = Array.isArray(sub.params.locations)
+      ? sub.params.locations.join(', ')
+      : String(sub.params.locations || '');
+
+    if (document.activeElement !== document.getElementById('paramLocations')) {
+      document.getElementById('paramLocations').value = locsStr;
+    }
+    if (document.activeElement !== document.getElementById('paramQty')) {
+      document.getElementById('paramQty').value = sub.params.qty ?? 1;
+    }
+    if (document.activeElement !== document.getElementById('paramStepCt')) {
+      document.getElementById('paramStepCt').value = step.ctManualSec ?? '';
+    }
+    document.getElementById('paramPolarity').value = sub.params.polarity || 'NONE';
+    if (document.activeElement !== document.getElementById('paramPartCode')) {
+      document.getElementById('paramPartCode').value = sub.params.partCode || '';
+    }
+    if (document.activeElement !== document.getElementById('paramPartName')) {
+      document.getElementById('paramPartName').value = sub.params.partName || '';
+    }
+    if (document.activeElement !== document.getElementById('paramToolName')) {
+      document.getElementById('paramToolName').value = sub.params.toolName || '';
+    }
+    if (document.activeElement !== document.getElementById('paramToolSpec')) {
+      document.getElementById('paramToolSpec').value = sub.params.toolSpec || '';
+    }
+
+    const compiled = compileStepContent(step, state.project);
+    document.getElementById('compiledTextPreview').innerHTML =
+      compiled.lines.length > 0
+        ? compiled.lines.map((l) => `<div>${escapeHtml(l.text)}</div>`).join('')
+        : `<span style="color:var(--text-dim);">Chưa bật ngôn ngữ trong Cài đặt.</span>`;
+
+    document.getElementById('btnResetAutoText').hidden = !step.manualTextOverride;
+    document.getElementById('manualOverrideDrawer').hidden = !state.manualDrawerOpen;
+
+    const srcText = step.manualTextOverride || compiled.instructionsByLang;
+    if (document.activeElement !== document.getElementById('manualVi')) {
+      document.getElementById('manualVi').value = srcText.vi || '';
+    }
+    if (document.activeElement !== document.getElementById('manualZh')) {
+      document.getElementById('manualZh').value = srcText.zh || '';
+    }
+    if (document.activeElement !== document.getElementById('manualEn')) {
+      document.getElementById('manualEn').value = srcText.en || '';
+    }
+    return;
+  }
+
+  // TAB 2: CLIPBOARD VAULT
+  const listEl = document.getElementById('clipboardVaultList');
+  if (state.clipboardVault.length === 0) {
+    listEl.innerHTML = `<div style="padding:14px 8px; text-align:center; color:var(--text-muted); font-size:11px;">Chưa có mục nào trong Clipboard.</div>`;
+    return;
+  }
+
+  listEl.innerHTML = state.clipboardVault
+    .map((clip) => {
+      const thumbHtml =
+        clip.itemType === 'STATION'
+          ? `<div class="clip-station-badge">${escapeHtml(clip.payload?.stationCode || 'ST')}</div>`
+          : `<img class="clip-thumb" src="${clip.thumbUrl || ''}" alt="" />`;
+
       return `
-        <button type="button" class="lbl-choice-pill ${isAct ? 'active' : ''}" data-quick-label="${a.id}">
-          ${escapeHtml(a.shortName.vi)}
-        </button>
+        <div class="clip-card" draggable="true" data-clip-id="${clip.clipId}" title="Kéo thả sang tờ MOI hoặc bấm Dán để tái sử dụng">
+          ${thumbHtml}
+          <div class="clip-meta">
+            <div class="clip-title">${escapeHtml(clip.title)}</div>
+            <div class="clip-sub">${escapeHtml(clip.subtitle)}</div>
+          </div>
+          <div class="clip-actions">
+            <button type="button" class="micro-link-btn" data-paste-clip="${clip.clipId}">Dán</button>
+            <button type="button" class="micro-link-btn danger-txt" data-del-clip="${clip.clipId}">✕</button>
+          </div>
+        </div>
       `;
     })
     .join('');
 
-  pillsHost.querySelectorAll('[data-quick-label]').forEach((btn) => {
-    btn.onclick = () => {
-      applyActionLabelToSubMedia(state.project, sub, btn.dataset.quickLabel);
-      step.manualTextOverride = null;
-      scheduleSave();
-      renderAll();
+  listEl.querySelectorAll('[data-clip-id]').forEach((card) => {
+    const clip = state.clipboardVault.find((c) => c.clipId === card.dataset.clipId);
+    if (!clip) return;
+
+    card.onmouseenter = () => {
+      if (clip.thumbUrl) {
+        showHoverPreview(card, {
+          imageUrl: clip.thumbUrl,
+          title: clip.title,
+          subtitle: `${clip.subtitle} · Kéo thả sang trang MOI`,
+          side: 'right'
+        });
+      }
+    };
+    card.onmouseleave = hideHoverPreview;
+
+    card.ondragstart = (e) => {
+      hideHoverPreview();
+      state.dragPayload = { kind: 'CLIPBOARD_ITEM', clipId: clip.clipId };
+      e.dataTransfer.effectAllowed = 'copy';
+      e.dataTransfer.setData('text/plain', clip.clipId);
+    };
+    card.ondragend = () => {
+      state.dragPayload = null;
     };
   });
 
-  // Full Cross-Family Label Select
-  const allSelect = document.getElementById('selectOtherFamilyLabel');
-  allSelect.innerHTML = `
-    <optgroup label="${escapeHtml(famName)}">
-      ${primary
-        .map((a) => `<option value="${a.id}" ${a.id === sub.actionLabelId ? 'selected' : ''}>${escapeHtml(a.shortName.vi)}</option>`)
-        .join('')}
-    </optgroup>
-    <optgroup label="Họ quy trình khác">
-      ${others
-        .map((a) => `<option value="${a.id}" ${a.id === sub.actionLabelId ? 'selected' : ''}>[${a.family}] ${escapeHtml(a.shortName.vi)}</option>`)
-        .join('')}
-    </optgroup>
-  `;
-
-  // Sync Inputs
-  const locsStr = Array.isArray(sub.params.locations)
-    ? sub.params.locations.join(', ')
-    : String(sub.params.locations || '');
-
-  if (document.activeElement !== document.getElementById('paramLocations')) {
-    document.getElementById('paramLocations').value = locsStr;
-  }
-  if (document.activeElement !== document.getElementById('paramQty')) {
-    document.getElementById('paramQty').value = sub.params.qty ?? 1;
-  }
-  if (document.activeElement !== document.getElementById('paramPartCode')) {
-    document.getElementById('paramPartCode').value = sub.params.partCode || '';
-  }
-  document.getElementById('paramPolarity').value = sub.params.polarity || 'NONE';
-
-  const moreDrawer = document.getElementById('moreParamsDrawer');
-  moreDrawer.hidden = !state.moreParamsOpen;
-  document.getElementById('btnToggleMoreParams').classList.toggle('active', state.moreParamsOpen);
-
-  if (document.activeElement !== document.getElementById('paramPartName')) {
-    document.getElementById('paramPartName').value = sub.params.partName || '';
-  }
-  if (document.activeElement !== document.getElementById('paramToolName')) {
-    document.getElementById('paramToolName').value = sub.params.toolName || '';
-  }
-  if (document.activeElement !== document.getElementById('paramToolSpec')) {
-    document.getElementById('paramToolSpec').value = sub.params.toolSpec || '';
-  }
-  if (document.activeElement !== document.getElementById('paramStepCt')) {
-    document.getElementById('paramStepCt').value = step.ctManualSec ?? '';
-  }
-
-  const compiled = compileStepContent(step, state.project);
-  document.getElementById('btnResetAutoText').hidden = !step.manualTextOverride;
-
-  if (step.manualTextOverride) {
-    if (document.activeElement !== document.getElementById('manualVi')) {
-      document.getElementById('manualVi').value = step.manualTextOverride.vi || '';
-    }
-    if (document.activeElement !== document.getElementById('manualZh')) {
-      document.getElementById('manualZh').value = step.manualTextOverride.zh || '';
-    }
-    if (document.activeElement !== document.getElementById('manualEn')) {
-      document.getElementById('manualEn').value = step.manualTextOverride.en || '';
-    }
-  } else {
-    if (document.activeElement !== document.getElementById('manualVi')) {
-      document.getElementById('manualVi').value = compiled.instructionsByLang.vi || '';
-    }
-    if (document.activeElement !== document.getElementById('manualZh')) {
-      document.getElementById('manualZh').value = compiled.instructionsByLang.zh || '';
-    }
-    if (document.activeElement !== document.getElementById('manualEn')) {
-      document.getElementById('manualEn').value = compiled.instructionsByLang.en || '';
-    }
-  }
-}
-
-function renderStationShelf(station) {
-  if (!station) return;
-  const metrics = computeStationMetrics(station, state.project);
-
-  if (document.activeElement !== document.getElementById('editStCode')) {
-    document.getElementById('editStCode').value = station.stationCode || '';
-  }
-  document.getElementById('editStFamily').value = station.family || 'ASSEMBLY';
-  if (document.activeElement !== document.getElementById('editStHc')) {
-    document.getElementById('editStHc').value = station.hc || 1;
-  }
-  if (document.activeElement !== document.getElementById('editStCtManual')) {
-    document.getElementById('editStCtManual').value = station.ctManualSec ?? '';
-    document.getElementById('editStCtManual').placeholder = `${metrics.effectiveCtSec}s`;
-  }
-  document.getElementById('stationUphReadout').textContent = metrics.uph || 0;
-}
-
-function renderBottomDockAndShelf() {
-  const station = getActiveStation();
-  const step = getActiveStep(station);
-  const sub = getActiveSub(step);
-  const metrics = station ? computeStationMetrics(station, state.project) : { effectiveCtSec: 0, uph: 0 };
-
-  // Update Main Dock Readouts
-  const totalPhotos = station ? station.steps.reduce((acc, s) => acc + s.subItems.length, 0) : 0;
-  document.getElementById('dockPhotoCount').textContent = totalPhotos;
-
-  if (sub) {
-    const lbl = findActionLabelById(sub.actionLabelId, state.project);
-    const shortTxt = isOkNgRole(sub.role)
-      ? sub.role === 'OK_SAMPLE'
-        ? 'Mẫu OK'
-        : 'Mẫu NG'
-      : lbl.shortName.vi;
-    document.getElementById('dockActiveLabelText').textContent = `${sub.badge} · ${shortTxt}`;
-  } else {
-    document.getElementById('dockActiveLabelText').textContent = 'Chọn Label';
-  }
-
-  document.getElementById('dockStationReadout').textContent = `${station?.hc || 1}OP · ${metrics.effectiveCtSec}s`;
-  document.getElementById('btnZoomFit').textContent = `${state.zoomPct}%`;
-
-  // Sync Active States on Dock Buttons
-  document.querySelectorAll('[data-shelf-btn]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.shelfBtn === state.openShelf);
-  });
-  document.querySelectorAll('[data-sheet-tool]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.sheetTool === state.sheetTool);
+  listEl.querySelectorAll('[data-paste-clip]').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const clip = state.clipboardVault.find((c) => c.clipId === btn.dataset.pasteClip);
+      pasteClipboardItem(clip);
+    };
   });
 
-  // Update Attached 2-Tier Shelf Visibility
-  const shellEl = document.getElementById('commandDockShell');
-  const shelfEl = document.getElementById('dockShelf');
-  const isShelfOpen = Boolean(state.openShelf);
-  shellEl.classList.toggle('shelf-open', isShelfOpen);
-  shelfEl.hidden = !isShelfOpen;
-
-  document.getElementById('shelfMedia').hidden = state.openShelf !== 'MEDIA';
-  document.getElementById('shelfLabel').hidden = state.openShelf !== 'LABEL';
-  document.getElementById('shelfStation').hidden = state.openShelf !== 'STATION';
-  document.getElementById('shelfSettings').hidden = state.openShelf !== 'SETTINGS';
-
-  if (state.openShelf === 'MEDIA') {
-    renderMediaShelf(station);
-  } else if (state.openShelf === 'LABEL') {
-    renderLabelShelf(station);
-  } else if (state.openShelf === 'STATION') {
-    renderStationShelf(station);
-  } else if (state.openShelf === 'SETTINGS') {
-    renderMeaneeLangBar();
-    syncSettingsControls();
-  }
+  listEl.querySelectorAll('[data-del-clip]').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      hideHoverPreview();
+      state.clipboardVault = state.clipboardVault.filter((c) => c.clipId !== btn.dataset.delClip);
+      schedulePoolSave();
+      renderRightTray();
+    };
+  });
 }
 
-// ================= 3. CENTER ISO B4 (353 x 250 mm) MOI SHEET + DIRECT INLINE EDITING =================
+// ================= ZONE 3: CENTER ISO B4 MOI SHEET PREVIEW & INLINE EDITING =================
 function startInlineSheetCellEdit(cellEl, station) {
   if (cellEl.querySelector('.moi-inline-input, .moi-inline-textarea')) return;
   const field = cellEl.dataset.inlineField;
@@ -840,50 +1767,20 @@ function startInlineSheetCellEdit(cellEl, station) {
   let multiline = false;
 
   switch (field) {
-    case 'modelName':
-      currentVal = meta.modelName || '';
-      break;
-    case 'docNoPrefix':
-      currentVal = meta.docNoPrefix || '';
-      break;
-    case 'version':
-      currentVal = meta.version || '1';
-      break;
-    case 'fgPn':
-      currentVal = meta.fgPn || '';
-      multiline = true;
-      break;
-    case 'stationCode':
-      currentVal = station.stationCode || '';
-      break;
-    case 'stationDesc':
-      currentVal = station.stationTitle?.vi || '';
-      multiline = true;
-      break;
-    case 'hc':
-      currentVal = String(station.hc || 1);
-      break;
-    case 'ctSec':
-      currentVal = station.ctManualSec != null ? String(station.ctManualSec) : '';
-      break;
-    case 'updatedDate':
-      currentVal = station.historyDate || meta.updatedDate || '';
-      break;
-    case 'historyNote':
-      currentVal = station.historyNote || '';
-      multiline = true;
-      break;
-    case 'preparedBy':
-      currentVal = meta.preparedBy || '';
-      break;
-    case 'approvedBy1':
-      currentVal = meta.approvedBy1 || '';
-      break;
-    case 'approvedBy2':
-      currentVal = meta.approvedBy2 || '';
-      break;
-    default:
-      return;
+    case 'modelName': currentVal = meta.modelName || ''; break;
+    case 'docNoPrefix': currentVal = meta.docNoPrefix || ''; break;
+    case 'version': currentVal = meta.version || '1'; break;
+    case 'fgPn': currentVal = meta.fgPn || ''; multiline = true; break;
+    case 'stationCode': currentVal = station.stationCode || ''; break;
+    case 'stationDesc': currentVal = station.stationTitle?.vi || ''; multiline = true; break;
+    case 'hc': currentVal = String(station.hc || 1); break;
+    case 'ctSec': currentVal = station.ctManualSec != null ? String(station.ctManualSec) : ''; break;
+    case 'updatedDate': currentVal = station.historyDate || meta.updatedDate || ''; break;
+    case 'historyNote': currentVal = station.historyNote || ''; multiline = true; break;
+    case 'preparedBy': currentVal = meta.preparedBy || ''; break;
+    case 'approvedBy1': currentVal = meta.approvedBy1 || ''; break;
+    case 'approvedBy2': currentVal = meta.approvedBy2 || ''; break;
+    default: return;
   }
 
   const editor = document.createElement(multiline ? 'textarea' : 'input');
@@ -902,20 +1799,12 @@ function startInlineSheetCellEdit(cellEl, station) {
     if (committed) return;
     committed = true;
     if (!cancel) {
-      const val = multiline ? editor.value.trim() : editor.value.trim();
+      const val = editor.value.trim();
       switch (field) {
-        case 'modelName':
-          meta.modelName = val;
-          break;
-        case 'docNoPrefix':
-          meta.docNoPrefix = val;
-          break;
-        case 'version':
-          meta.version = val || '1';
-          break;
-        case 'fgPn':
-          meta.fgPn = val;
-          break;
+        case 'modelName': meta.modelName = val; break;
+        case 'docNoPrefix': meta.docNoPrefix = val; break;
+        case 'version': meta.version = val || '1'; break;
+        case 'fgPn': meta.fgPn = val; break;
         case 'stationCode':
           if (val && val !== station.stationCode) {
             station.stationCode = val;
@@ -926,27 +1815,13 @@ function startInlineSheetCellEdit(cellEl, station) {
           station.stationTitle = station.stationTitle || {};
           station.stationTitle.vi = val;
           break;
-        case 'hc':
-          station.hc = Math.max(1, Number(val) || 1);
-          break;
-        case 'ctSec':
-          station.ctManualSec = val === '' ? null : Math.max(0, Number(val) || 0);
-          break;
-        case 'updatedDate':
-          station.historyDate = val;
-          break;
-        case 'historyNote':
-          station.historyNote = val;
-          break;
-        case 'preparedBy':
-          meta.preparedBy = val;
-          break;
-        case 'approvedBy1':
-          meta.approvedBy1 = val;
-          break;
-        case 'approvedBy2':
-          meta.approvedBy2 = val;
-          break;
+        case 'hc': station.hc = Math.max(1, Number(val) || 1); break;
+        case 'ctSec': station.ctManualSec = val === '' ? null : Math.max(0, Number(val) || 0); break;
+        case 'updatedDate': station.historyDate = val; break;
+        case 'historyNote': station.historyNote = val; break;
+        case 'preparedBy': meta.preparedBy = val; break;
+        case 'approvedBy1': meta.approvedBy1 = val; break;
+        case 'approvedBy2': meta.approvedBy2 = val; break;
       }
       scheduleSave();
     }
@@ -1000,22 +1875,19 @@ function renderDraftingStage() {
   stageEl.innerHTML = pages
     .map((pg, pgIdx) => {
       const h = pg.header;
-      const fgDisplay = String(h.fgPn || '').toUpperCase().startsWith('FG')
-        ? h.fgPn
-        : `FG PN: ${h.fgPn}`;
-
+      const fgDisplay = String(h.fgPn || '').toUpperCase().startsWith('FG') ? h.fgPn : `FG PN: ${h.fgPn}`;
       const floatingElements = [];
 
       if (pg.clusters.length === 0 && pg.okNgRects.length === 0) {
         floatingElements.push(
           `<div class="moi-empty-drop-hint" data-empty-upload="1">
-             <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="color:#0284c7;">
+             <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.8" style="color:#0284c7;">
                <rect x="3" y="3" width="18" height="18" rx="3"></rect>
                <circle cx="8.5" cy="8.5" r="1.5"></circle>
                <path d="M21 15l-5-5L5 21"></path>
              </svg>
-             <div style="font-weight:700; font-size:14px;">Chạm hoặc kéo thả ảnh thao tác trực tiếp vào tờ MOI (${escapeHtml(station.stationCode)})</div>
-             <div style="font-size:12px; color:#64748b;">Tự động gắn nhãn góc STEP / P.X.Y và biên dịch TextBox</div>
+             <div style="font-weight:700; font-size:14px;">Kéo ảnh từ Khay Input bên trái thả vào tờ MOI (${escapeHtml(station.stationCode)})</div>
+             <div style="font-size:12px; color:#64748b;">Logic: Kéo trước xếp trước · Tự động gắn STEP / P.X.Y &amp; TextBox</div>
            </div>`
         );
       } else {
@@ -1026,9 +1898,7 @@ function renderDraftingStage() {
             floatingElements.push(
               `<canvas class="moi-floating-photo ${isAct ? 'active-sub' : ''} ${toolArmed ? 'tool-armed' : ''}"
                  width="580" height="400"
-                 style="left:${(r.x * 100).toFixed(2)}%; top:${(r.y * 100).toFixed(2)}%; width:${(
-                r.w * 100
-              ).toFixed(2)}%; height:${(r.h * 100).toFixed(2)}%;"
+                 style="left:${(r.x * 100).toFixed(2)}%; top:${(r.y * 100).toFixed(2)}%; width:${(r.w * 100).toFixed(2)}%; height:${(r.h * 100).toFixed(2)}%;"
                  data-step-id="${cluster.step.stepId}"
                  data-sub-id="${pItem.sub.subId}"></canvas>`
             );
@@ -1042,9 +1912,7 @@ function renderDraftingStage() {
 
           floatingElements.push(
             `<div class="moi-floating-textbox ${isStepSel ? 'selected' : ''}"
-               style="left:${(tb.x * 100).toFixed(2)}%; top:${(tb.y * 100).toFixed(2)}%; width:${(
-              tb.w * 100
-            ).toFixed(2)}%; height:${(tb.h * 100).toFixed(2)}%;"
+               style="left:${(tb.x * 100).toFixed(2)}%; top:${(tb.y * 100).toFixed(2)}%; width:${(tb.w * 100).toFixed(2)}%; height:${(tb.h * 100).toFixed(2)}%;"
                data-step-id="${cluster.step.stepId}"
                title="Chạm để chọn Step · Nháy đúp để sửa chữ riêng">
                ${linesHtml}
@@ -1058,9 +1926,7 @@ function renderDraftingStage() {
           floatingElements.push(
             `<canvas class="moi-floating-photo ${isAct ? 'active-sub' : ''} ${toolArmed ? 'tool-armed' : ''}"
                width="560" height="380"
-               style="left:${(r.x * 100).toFixed(2)}%; top:${(r.y * 100).toFixed(2)}%; width:${(
-              r.w * 100
-            ).toFixed(2)}%; height:${(r.h * 100).toFixed(2)}%;"
+               style="left:${(r.x * 100).toFixed(2)}%; top:${(r.y * 100).toFixed(2)}%; width:${(r.w * 100).toFixed(2)}%; height:${(r.h * 100).toFixed(2)}%;"
                data-step-id="${refItem.stepId}"
                data-sub-id="${refItem.sub.subId}"></canvas>`
           );
@@ -1075,12 +1941,7 @@ function renderDraftingStage() {
             <colgroup><col style="width:21%;"/><col style="width:21%;"/><col style="width:58%;"/></colgroup>
             <tr><th>Tool/Equipment</th><th>Spec</th><th>Chú ý</th></tr>
             ${bt.tools
-              .map(
-                (t) =>
-                  `<tr><td>${escapeHtml(t.toolName)}</td><td>${escapeHtml(t.toolSpec)}</td><td>${escapeHtml(
-                    t.toolNote || ''
-                  )}</td></tr>`
-              )
+              .map((t) => `<tr><td>${escapeHtml(t.toolName)}</td><td>${escapeHtml(t.toolSpec)}</td><td>${escapeHtml(t.toolNote || '')}</td></tr>`)
               .join('')}
           </table>`;
       }
@@ -1114,7 +1975,6 @@ function renderDraftingStage() {
 
       return `<div class="moi-sheet-scaler" style="width:${Math.round(1120 * scale)}px; height:${Math.round(793 * scale)}px;">
         <article class="moi-sheet ${glideCls}" data-page-idx="${pgIdx}" style="--sheet-scale:${scale};">
-          <!-- Rows 1..2 Banner -->
           <div class="moi-top-banner">
             <div class="moi-banner-left" data-open-ppe="1" title="Chạm để chỉnh Logo / ESD / RoHS">
               <canvas class="moi-hdr-left-cvs" width="320" height="54" style="width:100%; height:42px;"></canvas>
@@ -1128,7 +1988,6 @@ function renderDraftingStage() {
             </div>
           </div>
 
-          <!-- Rows 3..6 Exact 12-Field Header (Click any value cell to edit inline right on the sheet!) -->
           <table class="moi-header-table">
             <colgroup>
               <col style="width:11%;"/><col style="width:6%;"/><col style="width:26%;"/>
@@ -1143,7 +2002,7 @@ function renderDraftingStage() {
               <th>Station Description</th>
               <th>UPH</th>
               <th>History Update</th>
-              <th class="moi-editable-cell" data-inline-field="updatedDate" title="Chạm để sửa ngày cập nhật">${escapeHtml(h.updatedDate)}</th>
+              <th class="moi-editable-cell" data-inline-field="updatedDate" title="Chạm để sửa ngày">${escapeHtml(h.updatedDate)}</th>
             </tr>
             <tr>
               <td class="moi-editable-cell" data-inline-field="modelName" title="Chạm để sửa Model">${escapeHtml(h.modelName)}</td>
@@ -1151,7 +2010,7 @@ function renderDraftingStage() {
               <td class="moi-editable-cell" data-inline-field="stationCode" title="Chạm để sửa mã trạm">${escapeHtml(h.stationCode)}</td>
               <td rowspan="3" class="moi-editable-cell" data-inline-field="stationDesc" title="Chạm để sửa mô tả công đoạn">${escapeHtml(h.stationDesc)}</td>
               <td>${escapeHtml(h.uph)}</td>
-              <td colspan="2" rowspan="3" class="moi-editable-cell" data-inline-field="historyNote" title="Chạm để sửa ghi chú cập nhật">${escapeHtml(h.historyNote)}</td>
+              <td colspan="2" rowspan="3" class="moi-editable-cell" data-inline-field="historyNote" title="Chạm để sửa ghi chú">${escapeHtml(h.historyNote)}</td>
             </tr>
             <tr>
               <th>Doc.No</th>
@@ -1162,24 +2021,21 @@ function renderDraftingStage() {
             <tr>
               <td class="moi-editable-cell" data-inline-field="docNoPrefix" title="Chạm để sửa Doc.No">${escapeHtml(h.docNo)}</td>
               <td class="moi-editable-cell" data-inline-field="version" title="Chạm để sửa Ver">${escapeHtml(h.version)}</td>
-              <td class="moi-editable-cell" data-inline-field="hc" title="Chạm để sửa số người (HC)">${escapeHtml(h.hc)}</td>
+              <td class="moi-editable-cell" data-inline-field="hc" title="Chạm để sửa HC">${escapeHtml(h.hc)}</td>
               <td class="moi-editable-cell" data-inline-field="ctSec" title="Chạm để sửa C.T">${escapeHtml(h.ctSec)}</td>
             </tr>
           </table>
 
-          <!-- Rows 7..wsEndRow Clean White Floating Workspace -->
           <div class="moi-floating-workspace">
             ${floatingElements.join('')}
           </div>
 
-          <!-- Conditional Bottom-Docked Tool/Equipment & BOM Tables -->
           ${bottomTablesHtml}
 
-          <!-- Row 55 Sign-off Bar (Click to edit inline) -->
           <div class="moi-signoff-bar">
-            <div class="moi-editable-cell" data-inline-field="preparedBy" title="Chạm để điền người lập">Prepared by: ${escapeHtml(h.preparedBy || '')}</div>
-            <div class="moi-editable-cell" data-inline-field="approvedBy1" title="Chạm để điền người duyệt 1">Approved by: ${escapeHtml(h.approvedBy1 || '')}</div>
-            <div class="moi-editable-cell" data-inline-field="approvedBy2" title="Chạm để điền người duyệt 2">Approved by: ${escapeHtml(h.approvedBy2 || '')}</div>
+            <div class="moi-editable-cell" data-inline-field="preparedBy">Prepared by: ${escapeHtml(h.preparedBy || '')}</div>
+            <div class="moi-editable-cell" data-inline-field="approvedBy1">Approved by: ${escapeHtml(h.approvedBy1 || '')}</div>
+            <div class="moi-editable-cell" data-inline-field="approvedBy2">Approved by: ${escapeHtml(h.approvedBy2 || '')}</div>
           </div>
         </article>
       </div>`;
@@ -1188,27 +2044,21 @@ function renderDraftingStage() {
 
   syncSheetScalerBoxes();
 
-  // Header Left & Right Banner Canvases
-  stageEl.querySelectorAll('.moi-hdr-left-cvs').forEach((cvs) => {
-    drawHeaderLeftBrandAndCompliance(cvs, state.project.meta);
-  });
-  stageEl.querySelectorAll('.moi-hdr-right-cvs').forEach((cvs) => {
-    drawHeaderRightPpeIcons(cvs, state.project.meta);
-  });
+  stageEl.querySelectorAll('.moi-hdr-left-cvs').forEach((cvs) => drawHeaderLeftBrandAndCompliance(cvs, state.project.meta));
+  stageEl.querySelectorAll('.moi-hdr-right-cvs').forEach((cvs) => drawHeaderRightPpeIcons(cvs, state.project.meta));
   stageEl.querySelectorAll('[data-open-ppe]').forEach((el) => {
     el.onclick = (e) => {
       e.stopPropagation();
-      state.openShelf = 'SETTINGS';
-      renderBottomDockAndShelf();
+      const pop = document.getElementById('topSettingsPopover');
+      syncSettingsPopoverControls();
+      pop.hidden = false;
     };
   });
 
-  // Empty Workspace Click -> Upload Photos
   stageEl.querySelectorAll('[data-empty-upload]').forEach((el) => {
-    el.onclick = () => document.getElementById('fileUploadPhotos').click();
+    el.onclick = () => document.getElementById('fileDirectStationPhoto').click();
   });
 
-  // Direct-on-Paper Inline Cell Editors
   stageEl.querySelectorAll('[data-inline-field]').forEach((cellEl) => {
     cellEl.onclick = (e) => {
       e.stopPropagation();
@@ -1216,7 +2066,7 @@ function renderDraftingStage() {
     };
   });
 
-  // Render & Attach WYSIWYG Annotation Listeners onto Every Floating Photo Canvas
+  // Floating Photo Canvases: Left-Click -> Tab 1 Tools | Right-Click -> Zero-Scroll Priority Context Menu | Drag+Hold Merge Drop Target
   stageEl.querySelectorAll('.moi-floating-photo').forEach((cvs) => {
     const stp = station.steps.find((s) => s.stepId === cvs.dataset.stepId);
     const sub = stp?.subItems.find((m) => m.subId === cvs.dataset.subId);
@@ -1251,28 +2101,80 @@ function renderDraftingStage() {
     getCachedImage(sub.imageDataUrl, drawCanvas);
     drawCanvas();
 
-    cvs.addEventListener('dblclick', (ev) => {
+    // Right-click directly on photo -> Priority Context Menu!
+    cvs.addEventListener('contextmenu', (ev) => {
+      ev.preventDefault();
       ev.stopPropagation();
-      if (state.sheetTool === 'SELECT') {
-        state.activeStepId = stp.stepId;
-        state.activeSubId = sub.subId;
-        state.openShelf = 'LABEL';
-        renderAll();
+      openPhotoContextMenu(ev.clientX, ev.clientY, stp, sub);
+    });
+
+    // Allow holding a dragged Pool/Clipboard photo over an existing MOI photo for 460ms to merge directly as P.X.Y!
+    let canvasDwellTimer = null;
+    let canvasMergeArmed = false;
+    cvs.addEventListener('dragenter', (ev) => {
+      const p = state.dragPayload;
+      if (!p || (p.kind !== 'POOL_ASSET' && p.kind !== 'CLIPBOARD_ITEM')) return;
+      ev.preventDefault();
+      clearTimeout(canvasDwellTimer);
+      canvasMergeArmed = false;
+      canvasDwellTimer = setTimeout(() => {
+        canvasMergeArmed = true;
+        cvs.classList.add('merge-target-glow');
+      }, 450);
+    });
+    cvs.addEventListener('dragover', (ev) => {
+      const p = state.dragPayload;
+      if (!p || (p.kind !== 'POOL_ASSET' && p.kind !== 'CLIPBOARD_ITEM')) return;
+      ev.preventDefault();
+    });
+    cvs.addEventListener('dragleave', () => {
+      clearTimeout(canvasDwellTimer);
+      canvasMergeArmed = false;
+      cvs.classList.remove('merge-target-glow');
+    });
+    cvs.addEventListener('drop', (ev) => {
+      const p = state.dragPayload;
+      if (!p || (p.kind !== 'POOL_ASSET' && p.kind !== 'CLIPBOARD_ITEM')) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      clearTimeout(canvasDwellTimer);
+      cvs.classList.remove('merge-target-glow');
+      document.getElementById('draftingScroll')?.classList.remove('drop-ready');
+      state.dragPayload = null;
+
+      const mergeTarget = canvasMergeArmed ? stp.stepId : null;
+      canvasMergeArmed = false;
+      if (p.kind === 'POOL_ASSET') {
+        const asset = state.assetPool.find((a) => a.assetId === p.assetId);
+        placePoolAssetIntoStation(asset, mergeTarget);
+      } else if (p.kind === 'CLIPBOARD_ITEM') {
+        const clip = state.clipboardVault.find((c) => c.clipId === p.clipId);
+        pasteClipboardItem(clip, mergeTarget);
       }
     });
 
+    // Left-click -> Select photo, activate Right Tab 1 (Công cụ), or draw annotation if tool armed
     cvs.addEventListener('pointerdown', (ev) => {
+      if (ev.button !== 0) return;
       ev.stopPropagation();
-      const switchedSelection = state.activeStepId !== stp.stepId || state.activeSubId !== sub.subId;
+      closeContextMenus();
+
+      const switched = state.activeStepId !== stp.stepId || state.activeSubId !== sub.subId;
       state.activeStepId = stp.stepId;
       state.activeSubId = sub.subId;
+      state.selectionFocus = 'PHOTO';
 
       if (state.sheetTool === 'SELECT') {
-        if (switchedSelection) renderAll();
+        const tabChanged = state.rightTab !== 'TOOLS';
+        state.rightTab = 'TOOLS';
+        if (switched || tabChanged) renderAll();
         return;
       }
 
-      if (switchedSelection) renderBottomDockAndShelf();
+      if (switched) {
+        renderBottomPillBar();
+        renderRightTray();
+      }
 
       const img = state.imageCache.get(sub.imageDataUrl) || null;
       const pt = pointerEventToCanvasUv(ev, cvs, img);
@@ -1350,13 +2252,15 @@ function renderDraftingStage() {
     });
   });
 
-  // Floating TextBox Click & Double-Click
   stageEl.querySelectorAll('.moi-floating-textbox').forEach((tbEl) => {
     tbEl.onclick = (e) => {
       e.stopPropagation();
+      closeContextMenus();
       state.activeStepId = tbEl.dataset.stepId;
       const stp = station.steps.find((s) => s.stepId === state.activeStepId);
       state.activeSubId = stp?.subItems?.[0]?.subId || null;
+      state.selectionFocus = 'PHOTO';
+      state.rightTab = 'TOOLS';
       renderAll();
     };
     tbEl.ondblclick = (e) => {
@@ -1364,8 +2268,9 @@ function renderDraftingStage() {
       state.activeStepId = tbEl.dataset.stepId;
       const stp = station.steps.find((s) => s.stepId === state.activeStepId);
       state.activeSubId = stp?.subItems?.[0]?.subId || null;
-      state.openShelf = 'LABEL';
-      state.moreParamsOpen = true;
+      state.rightCollapsed = false;
+      state.rightTab = 'TOOLS';
+      state.manualDrawerOpen = true;
       renderAll();
       setTimeout(() => document.getElementById('manualVi')?.focus(), 20);
     };
@@ -1373,7 +2278,6 @@ function renderDraftingStage() {
 }
 
 function setSheetTool(toolName) {
-  // Toggle back to SELECT if clicking an already-active drawing tool
   state.sheetTool = toolName !== 'SELECT' && state.sheetTool === toolName ? 'SELECT' : toolName;
   document.querySelectorAll('[data-sheet-tool]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.sheetTool === state.sheetTool);
@@ -1383,16 +2287,144 @@ function setSheetTool(toolName) {
   });
 }
 
+// ================= STATIC INITIALIZATION & LIBRARY WINDOW =================
+function initStaticControls() {
+  document.getElementById('editStFamily').innerHTML = Object.values(STATION_FAMILIES)
+    .map((f) => `<option value="${f.id}">${escapeHtml(f.nameVi)}</option>`)
+    .join('');
+
+  const dialogEl = document.getElementById('libraryDialog');
+  libController = new LibraryWindowController(document.getElementById('libraryWindowMount'), {
+    getProject: () => state.project,
+    onLibraryMutated: () => {
+      scheduleSave();
+      renderAll();
+    },
+    onClose: () => {
+      if (dialogEl.open) dialogEl.close();
+    },
+    allowPopout: true
+  });
+
+  dialogEl.addEventListener('click', (e) => {
+    if (e.target === dialogEl && dialogEl.open) dialogEl.close();
+  });
+  dialogEl.addEventListener('close', () => {
+    state.lastModalOpener?.focus?.();
+  });
+
+  if (typeof BroadcastChannel !== 'undefined') {
+    const bc = new BroadcastChannel(LIB_SYNC_CHANNEL);
+    bc.onmessage = async (ev) => {
+      if (ev.data?.type === 'LIB_UPDATED' && state.project) {
+        state.project.labelOverrides = {};
+        state.project.polarityOverrides = {};
+        await applyGlobalLibraryToProject(state.project);
+        renderAll();
+        showToast('Đã đồng bộ nội dung từ Cửa sổ Thư viện');
+      }
+    };
+  }
+
+  syncThemeControls();
+}
+
+function openLibraryDialog(openerEl = null, focusActionId = null) {
+  state.lastModalOpener = openerEl || document.activeElement;
+  const dialogEl = document.getElementById('libraryDialog');
+  if (focusActionId) {
+    if (!dialogEl.open) dialogEl.showModal();
+    libController.focusLabelId(focusActionId);
+  } else {
+    libController.render();
+    if (!dialogEl.open) dialogEl.showModal();
+  }
+}
+
 function renderAll() {
   ensureValidSelection();
   renderTopProcessFlow();
-  renderBottomDockAndShelf();
+  renderLeftAssetPool();
+  renderBottomPillBar();
+  renderRightTray();
   renderDraftingStage();
 }
 
-// ================= GLOBAL EVENTS =================
+// ================= GLOBAL EVENTS & SHORTCUTS =================
 function wireGlobalEvents() {
-  // Top Process Flow Scroll & Quick Add Station
+  // Close menus/popovers on outside click or Escape
+  const settingsPop = document.getElementById('topSettingsPopover');
+  const settingsBtn = document.getElementById('btnToggleSettingsPopover');
+
+  settingsBtn.onclick = (e) => {
+    e.stopPropagation();
+    closeContextMenus();
+    syncSettingsPopoverControls();
+    settingsPop.hidden = !settingsPop.hidden;
+    settingsBtn.classList.toggle('active', !settingsPop.hidden);
+  };
+
+  document.addEventListener('click', (e) => {
+    if (
+      !settingsPop.hidden &&
+      !e.target.closest('#topSettingsPopover') &&
+      !e.target.closest('#btnToggleSettingsPopover') &&
+      !e.target.closest('[data-open-ppe]')
+    ) {
+      settingsPop.hidden = true;
+      settingsBtn.classList.remove('active');
+    }
+    if (!e.target.closest('#photoContextMenu') && !e.target.closest('#stationContextMenu')) {
+      closeContextMenus();
+    }
+  });
+
+  // Global Keyboard Shortcuts: Escape & Ctrl+C / Ctrl+X / Ctrl+V
+  document.addEventListener('keydown', (e) => {
+    const tag = document.activeElement?.tagName;
+    const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+
+    if (e.key === 'Escape') {
+      closeContextMenus();
+      if (!settingsPop.hidden) {
+        settingsPop.hidden = true;
+        settingsBtn.classList.remove('active');
+      }
+      return;
+    }
+
+    if (isTyping || document.getElementById('libraryDialog').open) return;
+
+    if (e.ctrlKey || e.metaKey) {
+      const k = e.key.toLowerCase();
+      if (k === 'c' || k === 'x') {
+        const isCut = k === 'x';
+        if (state.selectionFocus === 'STATION') {
+          e.preventDefault();
+          saveStationToClipboard(getActiveStation(), isCut);
+        } else {
+          const step = getActiveStep();
+          const sub = getActiveSub(step);
+          if (step && sub) {
+            e.preventDefault();
+            savePhotoToClipboard(step, sub, isCut);
+          }
+        }
+      } else if (k === 'v') {
+        if (state.clipboardVault.length === 0) return;
+        e.preventDefault();
+        if (state.selectionFocus === 'STATION') {
+          const stClip = state.clipboardVault.find((c) => c.itemType === 'STATION') || state.clipboardVault[0];
+          pasteClipboardItem(stClip);
+        } else {
+          const phClip = state.clipboardVault.find((c) => c.itemType === 'PHOTO') || state.clipboardVault[0];
+          pasteClipboardItem(phClip);
+        }
+      }
+    }
+  });
+
+  // Top Flow Scroll & Add Station
   const flowTrack = document.getElementById('processFlowTrack');
   flowTrack.addEventListener(
     'wheel',
@@ -1404,10 +2436,8 @@ function wireGlobalEvents() {
     },
     { passive: false }
   );
-  document.getElementById('btnScrollFlowLeft').onclick = () =>
-    flowTrack.scrollBy({ left: -200, behavior: 'smooth' });
-  document.getElementById('btnScrollFlowRight').onclick = () =>
-    flowTrack.scrollBy({ left: 200, behavior: 'smooth' });
+  document.getElementById('btnScrollFlowLeft').onclick = () => flowTrack.scrollBy({ left: -180, behavior: 'smooth' });
+  document.getElementById('btnScrollFlowRight').onclick = () => flowTrack.scrollBy({ left: 180, behavior: 'smooth' });
 
   document.getElementById('btnQuickAddStation').onclick = () => {
     const code = generateNextStationCode();
@@ -1418,42 +2448,424 @@ function wireGlobalEvents() {
     state.activeStationId = st.stationId;
     state.activeStepId = null;
     state.activeSubId = null;
+    state.selectionFocus = 'STATION';
     scheduleSave();
     renderAll();
     setTimeout(() => flowTrack.scrollTo({ left: flowTrack.scrollWidth, behavior: 'smooth' }), 30);
-    showToast(`Đã thêm công đoạn ${code} (nháy đúp tab để đổi mã)`);
+    showToast(`Đã thêm công đoạn ${code}`);
   };
 
-  // Bottom Dock Shelf Toggle Buttons
-  document.querySelectorAll('[data-shelf-btn]').forEach((btn) => {
-    btn.onclick = (e) => {
+  // Top-Right Utilities: Library, Theme, Export .xlsx, Settings
+  document.getElementById('btnOpenLibrary').onclick = (e) => openLibraryDialog(e.currentTarget, null);
+  document.getElementById('btnEditThisInLib').onclick = (e) => {
+    const sub = getActiveSub();
+    openLibraryDialog(e.currentTarget, sub?.actionLabelId || null);
+  };
+
+  document.getElementById('btnQuickThemeToggle').onclick = () => {
+    const next = getCurrentTheme() === 'day' ? 'night' : 'day';
+    applyTheme(next);
+    showToast(next === 'day' ? 'Day · Mẫu 3 Sequoia Ice' : 'Night · Mẫu 2 Leica Titanium');
+  };
+  document.getElementById('btnThemeDay').onclick = () => applyTheme('day');
+  document.getElementById('btnThemeNight').onclick = () => applyTheme('night');
+
+  document.getElementById('btnResetLangOrder').onclick = () => {
+    state.project.meta.langOrder = ['vi', 'en', 'zh'];
+    scheduleSave();
+    renderMeaneeLangBar();
+    renderRightTray();
+    renderDraftingStage();
+  };
+
+  const onPpeChange = () => {
+    const m = state.project.meta;
+    m.brandText = document.getElementById('cfgBrandText').value;
+    m.version = document.getElementById('cfgVer').value || '1';
+    m.complianceIcons = {
+      esd: document.getElementById('chkEsd').checked,
+      rohs: document.getElementById('chkRohs').checked
+    };
+    m.ppeIcons = {
+      mask: document.getElementById('chkPpeMask').checked,
+      wristStrap: document.getElementById('chkPpeWrist').checked,
+      gloves: document.getElementById('chkPpeGloves').checked,
+      goggles: document.getElementById('chkPpeGoggles').checked
+    };
+    scheduleSave();
+    renderDraftingStage();
+  };
+  ['cfgBrandText', 'cfgVer', 'chkEsd', 'chkRohs', 'chkPpeMask', 'chkPpeWrist', 'chkPpeGloves', 'chkPpeGoggles'].forEach(
+    (id) => {
+      const el = document.getElementById(id);
+      el.oninput = onPpeChange;
+      el.onchange = onPpeChange;
+    }
+  );
+
+  document.getElementById('btnUploadLogo').onclick = () => document.getElementById('fileUploadLogo').click();
+  document.getElementById('fileUploadLogo').onchange = async (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    const meta = await readFileAsImageMeta(f);
+    state.project.meta.brandLogoDataUrl = meta.imageDataUrl;
+    scheduleSave();
+    renderDraftingStage();
+    e.target.value = '';
+  };
+  document.getElementById('btnClearLogo').onclick = () => {
+    state.project.meta.brandLogoDataUrl = '';
+    scheduleSave();
+    renderDraftingStage();
+  };
+
+  document.getElementById('btnDemoProject').onclick = async () => {
+    settingsPop.hidden = true;
+    await saveGlobalLibraryFromProject(state.project);
+    const demo = buildDemoPthLineProject();
+    await applyGlobalLibraryToProject(demo);
+    state.project = demo;
+    state.assetPool = [];
+    seedAssetPoolFromProjectIfEmpty(demo);
+    state.activeStationId = null;
+    ensureValidSelection();
+    scheduleSave();
+    renderAll();
+    showToast('Đã nạp dây chuyền mẫu 4 trạm chuẩn ISO B4');
+  };
+
+  document.getElementById('btnBlankProject').onclick = async () => {
+    settingsPop.hidden = true;
+    await saveGlobalLibraryFromProject(state.project);
+    const st1 = createStation('A1');
+    const blank = createProject({ stations: [st1] });
+    await applyGlobalLibraryToProject(blank);
+    state.project = blank;
+    state.activeStationId = st1.stationId;
+    ensureValidSelection();
+    scheduleSave();
+    renderAll();
+    showToast('Đã tạo dự án trắng mới (Khay Input vẫn giữ nguyên ảnh gốc)');
+  };
+
+  document.getElementById('btnExportJson').onclick = () => {
+    settingsPop.hidden = true;
+    const exportBundle = {
+      ...state.project,
+      _assetPool: state.assetPool,
+      _clipboardVault: state.clipboardVault
+    };
+    const blob = new Blob([JSON.stringify(exportBundle, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `MOIStudio_${state.project.meta.modelName || 'Line'}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  };
+
+  document.getElementById('btnImportJson').onclick = () => {
+    settingsPop.hidden = true;
+    document.getElementById('fileImportJson').click();
+  };
+  document.getElementById('fileImportJson').onchange = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      if (parsed && Array.isArray(parsed.stations)) {
+        if (Array.isArray(parsed._assetPool)) state.assetPool = parsed._assetPool;
+        if (Array.isArray(parsed._clipboardVault)) state.clipboardVault = parsed._clipboardVault;
+        delete parsed._assetPool;
+        delete parsed._clipboardVault;
+        await applyGlobalLibraryToProject(parsed);
+        state.project = reindexProject(parsed);
+        seedAssetPoolFromProjectIfEmpty(state.project);
+        state.activeStationId = null;
+        ensureValidSelection();
+        scheduleSave();
+        schedulePoolSave();
+        renderAll();
+        showToast('Đã mở dự án thành công');
+      }
+    } catch {
+      alert('File JSON dự án không hợp lệ.');
+    }
+    e.target.value = '';
+  };
+
+  document.getElementById('btnPrintPdf').onclick = () => {
+    settingsPop.hidden = true;
+    window.print();
+  };
+
+  document.getElementById('btnExportXlsx').onclick = async () => {
+    const btn = document.getElementById('btnExportXlsx');
+    btn.disabled = true;
+    try {
+      await exportProjectToXlsx(state.project);
+      showToast('Đã xuất file MOI (.xlsx) chuẩn A1:S55 khổ B4');
+    } finally {
+      btn.disabled = false;
+    }
+  };
+
+  // Left Asset Pool Collapse, Upload & Filter
+  document.getElementById('btnCollapseLeftTray').onclick = () => {
+    hideHoverPreview();
+    state.leftCollapsed = !state.leftCollapsed;
+    renderLeftAssetPool();
+    setTimeout(() => {
+      state.zoomPct = computeFitZoomPct();
+      document.getElementById('btnZoomFit').textContent = `${state.zoomPct}%`;
+      syncSheetScalerBoxes();
+    }, 250);
+  };
+
+  const filePoolInp = document.getElementById('fileInputPool');
+  const ingestFilesToPool = async (files, alsoPlaceInActiveStation = false) => {
+    if (!files || files.length === 0) return;
+    const addedAssets = [];
+    for (const file of [...files]) {
+      if (!file.type.startsWith('image/')) continue;
+      const meta = await readFileAsImageMeta(file);
+      const asset = {
+        assetId: uid('pool'),
+        fileName: meta.fileName,
+        imageDataUrl: meta.imageDataUrl,
+        naturalWidth: meta.naturalWidth,
+        naturalHeight: meta.naturalHeight
+      };
+      state.assetPool.push(asset);
+      addedAssets.push(asset);
+    }
+    if (addedAssets.length > 0) {
+      if (alsoPlaceInActiveStation) {
+        const station = getActiveStation();
+        if (station) {
+          for (const asset of addedAssets) {
+            addImageToStation(
+              state.project,
+              station.stationId,
+              {
+                imageDataUrl: asset.imageDataUrl,
+                fileName: asset.fileName,
+                naturalWidth: asset.naturalWidth,
+                naturalHeight: asset.naturalHeight
+              },
+              { params: { _poolAssetId: asset.assetId } }
+            );
+          }
+          const lastStp = station.steps[station.steps.length - 1];
+          state.activeStepId = lastStp?.stepId || null;
+          state.activeSubId = lastStp?.subItems?.[0]?.subId || null;
+          scheduleSave();
+        }
+      }
+      schedulePoolSave();
+      renderAll();
+      showToast(
+        alsoPlaceInActiveStation
+          ? `Đã thêm ${addedAssets.length} ảnh vào trang MOI & Khay Input`
+          : `Đã nạp ${addedAssets.length} ảnh vào Khay Input dùng chung`
+      );
+    }
+  };
+
+  document.getElementById('assetPoolDropzone').onclick = () => filePoolInp.click();
+  document.getElementById('btnCollapsedAddAsset').onclick = () => filePoolInp.click();
+  filePoolInp.onchange = async (e) => {
+    await ingestFilesToPool(e.target.files, false);
+    e.target.value = '';
+  };
+
+  const leftTrayEl = document.getElementById('leftAssetTray');
+  leftTrayEl.addEventListener('dragover', (e) => {
+    if (e.dataTransfer?.types?.includes('Files')) {
+      e.preventDefault();
+      document.getElementById('assetPoolDropzone').classList.add('drag-active');
+    }
+  });
+  leftTrayEl.addEventListener('dragleave', () => {
+    document.getElementById('assetPoolDropzone').classList.remove('drag-active');
+  });
+  leftTrayEl.addEventListener('drop', async (e) => {
+    document.getElementById('assetPoolDropzone').classList.remove('drag-active');
+    if (e.dataTransfer?.files?.length) {
+      e.preventDefault();
       e.stopPropagation();
-      toggleShelf(btn.dataset.shelfBtn);
+      await ingestFilesToPool(e.dataTransfer.files, false);
+    }
+  });
+
+  document.querySelectorAll('[data-pool-filter]').forEach((btn) => {
+    btn.onclick = () => {
+      state.poolFilter = btn.dataset.poolFilter;
+      renderLeftAssetPool();
     };
   });
 
-  // Close Open Shelf on Stage Backdrop Click or Escape Key
-  document.getElementById('draftingScroll').addEventListener('click', (e) => {
-    if (
-      state.openShelf &&
-      !e.target.closest('#commandDockShell') &&
-      !e.target.closest('[data-open-ppe]') &&
-      !e.target.closest('.moi-floating-photo') &&
-      !e.target.closest('.moi-floating-textbox')
-    ) {
-      state.openShelf = null;
-      renderBottomDockAndShelf();
+  // Direct Upload into Active Station (+ also stocked in Pool!)
+  const directFileInp = document.getElementById('fileDirectStationPhoto');
+  document.getElementById('btnBottomQuickAddPhoto').onclick = () => directFileInp.click();
+  document.getElementById('btnEmptySelectUpload').onclick = () => directFileInp.click();
+  directFileInp.onchange = async (e) => {
+    await ingestFilesToPool(e.target.files, true);
+    e.target.value = '';
+  };
+
+  // Center MOI Sheet & Bottom Pill Bar Drop Targets (First-Dragged-First-Placed!)
+  const draftingScroll = document.getElementById('draftingScroll');
+  draftingScroll.addEventListener('dragover', (e) => {
+    const p = state.dragPayload;
+    if (p?.kind === 'POOL_ASSET' || p?.kind === 'CLIPBOARD_ITEM' || e.dataTransfer?.types?.includes('Files')) {
+      e.preventDefault();
+      draftingScroll.classList.add('drop-ready');
+    }
+  });
+  draftingScroll.addEventListener('dragleave', (e) => {
+    if (!draftingScroll.contains(e.relatedTarget)) {
+      draftingScroll.classList.remove('drop-ready');
+    }
+  });
+  draftingScroll.addEventListener('drop', async (e) => {
+    draftingScroll.classList.remove('drop-ready');
+    const p = state.dragPayload;
+    state.dragPayload = null;
+
+    if (p?.kind === 'POOL_ASSET') {
+      e.preventDefault();
+      const asset = state.assetPool.find((a) => a.assetId === p.assetId);
+      placePoolAssetIntoStation(asset, null);
+      return;
+    }
+    if (p?.kind === 'CLIPBOARD_ITEM') {
+      e.preventDefault();
+      const clip = state.clipboardVault.find((c) => c.clipId === p.clipId);
+      pasteClipboardItem(clip, null);
+      return;
+    }
+    if (e.dataTransfer?.files?.length) {
+      e.preventDefault();
+      await ingestFilesToPool(e.dataTransfer.files, true);
     }
   });
 
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && state.openShelf && !document.getElementById('libraryDialog').open) {
-      state.openShelf = null;
-      renderBottomDockAndShelf();
+  // Also allow dropping Pool/Clipboard onto empty space of Bottom Pill Track
+  const pillBarEl = document.querySelector('.bottom-pill-bar');
+  pillBarEl.addEventListener('dragover', (e) => {
+    const p = state.dragPayload;
+    if (p?.kind === 'POOL_ASSET' || p?.kind === 'CLIPBOARD_ITEM') e.preventDefault();
+  });
+  pillBarEl.addEventListener('drop', (e) => {
+    const p = state.dragPayload;
+    if (!p) return;
+    state.dragPayload = null;
+    if (p.kind === 'POOL_ASSET') {
+      e.preventDefault();
+      const asset = state.assetPool.find((a) => a.assetId === p.assetId);
+      placePoolAssetIntoStation(asset, null);
+    } else if (p.kind === 'CLIPBOARD_ITEM') {
+      e.preventDefault();
+      const clip = state.clipboardVault.find((c) => c.clipId === p.clipId);
+      pasteClipboardItem(clip, null);
     }
   });
 
-  // Direct Annotation Tool Tiles
+  // Right Tray Collapse, 2-Tab Switcher & Drag-to-Clipboard Drop Targets
+  document.getElementById('btnCollapseRightTray').onclick = () => {
+    hideHoverPreview();
+    state.rightCollapsed = !state.rightCollapsed;
+    renderRightTray();
+    setTimeout(() => {
+      state.zoomPct = computeFitZoomPct();
+      document.getElementById('btnZoomFit').textContent = `${state.zoomPct}%`;
+      syncSheetScalerBoxes();
+    }, 250);
+  };
+  document.getElementById('btnCollapsedTools').onclick = () => {
+    state.rightCollapsed = false;
+    state.rightTab = 'TOOLS';
+    renderRightTray();
+  };
+  document.getElementById('btnCollapsedClipboard').onclick = () => {
+    state.rightCollapsed = false;
+    state.rightTab = 'CLIPBOARD';
+    renderRightTray();
+  };
+
+  document.querySelectorAll('[data-right-tab]').forEach((btn) => {
+    btn.onclick = () => {
+      state.rightTab = btn.dataset.rightTab;
+      renderRightTray();
+    };
+  });
+
+  // Allow dragging a Pill from Bottom Bar (or Station from Top Bar) straight onto TabBtnClipboard or Clipboard Pane!
+  const handleDropIntoClipboard = (e) => {
+    const p = state.dragPayload;
+    if (!p || (p.kind !== 'STATION_PILL' && p.kind !== 'TOP_STATION')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    state.dragPayload = null;
+    document.getElementById('tabBtnClipboard').classList.remove('drag-over-tab');
+    document.getElementById('clipboardDropTarget').classList.remove('drag-active');
+
+    if (p.kind === 'TOP_STATION') {
+      const st = state.project.stations.find((s) => s.stationId === p.stationId);
+      state.rightTab = 'CLIPBOARD';
+      saveStationToClipboard(st, false);
+      return;
+    }
+
+    const st = state.project.stations.find((s) => s.stationId === p.stationId);
+    const stp = st?.steps.find((s) => s.stepId === p.stepId);
+    const sub = stp?.subItems.find((m) => m.subId === p.subId);
+    if (stp && sub) {
+      state.rightTab = 'CLIPBOARD';
+      savePhotoToClipboard(stp, sub, false);
+    }
+  };
+
+  const clipTabBtn = document.getElementById('tabBtnClipboard');
+  clipTabBtn.addEventListener('dragover', (e) => {
+    const p = state.dragPayload;
+    if (p?.kind === 'STATION_PILL' || p?.kind === 'TOP_STATION') {
+      e.preventDefault();
+      clipTabBtn.classList.add('drag-over-tab');
+    }
+  });
+  clipTabBtn.addEventListener('dragleave', () => clipTabBtn.classList.remove('drag-over-tab'));
+  clipTabBtn.addEventListener('drop', handleDropIntoClipboard);
+
+  const clipPane = document.getElementById('rightPaneClipboard');
+  clipPane.addEventListener('dragover', (e) => {
+    const p = state.dragPayload;
+    if (p?.kind === 'STATION_PILL' || p?.kind === 'TOP_STATION') {
+      e.preventDefault();
+      document.getElementById('clipboardDropTarget').classList.add('drag-active');
+    }
+  });
+  clipPane.addEventListener('dragleave', () => {
+    document.getElementById('clipboardDropTarget').classList.remove('drag-active');
+  });
+  clipPane.addEventListener('drop', handleDropIntoClipboard);
+
+  document.getElementById('btnSavePhotoToClipboard').onclick = () => {
+    const step = getActiveStep();
+    const sub = getActiveSub(step);
+    if (step && sub) {
+      savePhotoToClipboard(step, sub, false);
+    }
+  };
+
+  document.getElementById('btnClearClipboard').onclick = () => {
+    state.clipboardVault = [];
+    schedulePoolSave();
+    renderRightTray();
+  };
+
+  // Right Tab 1: Photo Tools Controls
   document.querySelectorAll('[data-sheet-tool]').forEach((btn) => {
     btn.onclick = () => setSheetTool(btn.dataset.sheetTool);
   });
@@ -1465,10 +2877,6 @@ function wireGlobalEvents() {
     if (removed?.type === 'REGION_BOX' && removed.label && Array.isArray(sub.params.locations)) {
       sub.params.locations = sub.params.locations.filter((l) => l !== removed.label);
       sub.params.qty = Math.max(1, sub.params.locations.length);
-    }
-    if (removed?.type === 'SEQ_PIN') {
-      const rem = sub.annotations.filter((a) => a.type === 'SEQ_PIN').length;
-      if (rem > 0) sub.params.qty = rem;
     }
     scheduleSave();
     renderAll();
@@ -1482,123 +2890,19 @@ function wireGlobalEvents() {
     renderAll();
   };
 
-  // Zoom Controls & Ctrl+Wheel Smooth Zoom
-  const applyZoom = (nextPct) => {
-    state.zoomPct = Math.max(50, Math.min(138, Math.round(nextPct)));
-    document.getElementById('btnZoomFit').textContent = `${state.zoomPct}%`;
-    syncSheetScalerBoxes();
-  };
-
-  document.getElementById('btnZoomOut').onclick = () => applyZoom(state.zoomPct - 8);
-  document.getElementById('btnZoomIn').onclick = () => applyZoom(state.zoomPct + 8);
-  document.getElementById('btnZoomFit').onclick = () => applyZoom(computeFitZoomPct());
-
-  document.getElementById('draftingScroll').addEventListener(
-    'wheel',
-    (e) => {
-      if (e.ctrlKey || e.metaKey) {
-        e.preventDefault();
-        applyZoom(state.zoomPct + (e.deltaY < 0 ? 6 : -6));
-      }
-    },
-    { passive: false }
-  );
-
-  // Day (Mẫu 3 Sequoia Ice) / Night (Mẫu 2 Leica Titanium) Theme Switchers
-  document.getElementById('btnQuickThemeToggle').onclick = () => {
-    const next = getCurrentTheme() === 'day' ? 'night' : 'day';
-    applyTheme(next);
-    showToast(next === 'day' ? 'Chế độ Day · Mẫu 3 Sequoia Ice' : 'Chế độ Night · Mẫu 2 Leica Titanium');
-  };
-  document.getElementById('btnThemeDay').onclick = () => applyTheme('day');
-  document.getElementById('btnThemeNight').onclick = () => applyTheme('night');
-
-  // Photo Upload & Full-Viewport Drag-and-Drop Ingestion
-  const fileInp = document.getElementById('fileUploadPhotos');
-  const subFileInp = document.getElementById('fileSubPhoto');
-
-  const ingestFiles = async (files, targetStepId = null, role = 'CHAINED_ACTION') => {
-    const station = getActiveStation();
-    if (!station || !files || files.length === 0) return;
-    let lastAdded = null;
-    for (const file of [...files]) {
-      if (!file.type.startsWith('image/')) continue;
-      const meta = await readFileAsImageMeta(file);
-      lastAdded = addImageToStation(state.project, station.stationId, meta, {
-        targetStepId,
-        role: targetStepId ? role : 'PRIMARY_ACTION',
-        params: role === 'OK_SAMPLE' || role === 'NG_SAMPLE' ? { toolName: '' } : {}
-      });
-    }
-    if (lastAdded) {
-      state.activeStepId = lastAdded.step.stepId;
-      state.activeSubId = lastAdded.sub.subId;
-      if (station.family === 'HI_DIP' && !isOkNgRole(lastAdded.sub.role)) {
-        setSheetTool('REGION_BOX');
-      }
-    }
-    scheduleSave();
-    renderAll();
-  };
-
-  document.getElementById('btnAddNewStepPhoto').onclick = () => fileInp.click();
-  document.getElementById('btnEmptyAddPhoto').onclick = () => fileInp.click();
-
-  const triggerSubUpload = (role) => {
-    const step = getActiveStep();
-    if (!step) {
-      fileInp.click();
-      return;
-    }
-    state.pendingSubUploadStepId = step.stepId;
-    state.pendingSubUploadRole = role;
-    subFileInp.click();
-  };
-
-  document.getElementById('btnAddChainedSubPhoto').onclick = () => triggerSubUpload('CHAINED_ACTION');
-  document.getElementById('btnAddOkSample').onclick = () => triggerSubUpload('OK_SAMPLE');
-  document.getElementById('btnAddNgSample').onclick = () => triggerSubUpload('NG_SAMPLE');
-
-  fileInp.onchange = async (e) => {
-    await ingestFiles(e.target.files, null);
-    e.target.value = '';
-  };
-  subFileInp.onchange = async (e) => {
-    const stepId = state.pendingSubUploadStepId;
-    const role = state.pendingSubUploadRole || 'CHAINED_ACTION';
-    state.pendingSubUploadStepId = null;
-    await ingestFiles(e.target.files, stepId, role);
-    e.target.value = '';
-  };
-
-  const viewportEl = document.getElementById('spatialViewport');
-  let dragDepth = 0;
-  viewportEl.addEventListener('dragenter', (e) => {
-    if (e.dataTransfer?.types?.includes('Files')) {
-      e.preventDefault();
-      dragDepth += 1;
-      viewportEl.classList.add('dragover-stage');
-    }
-  });
-  viewportEl.addEventListener('dragover', (e) => {
-    if (e.dataTransfer?.types?.includes('Files')) {
-      e.preventDefault();
-    }
-  });
-  viewportEl.addEventListener('dragleave', () => {
-    dragDepth = Math.max(0, dragDepth - 1);
-    if (dragDepth === 0) viewportEl.classList.remove('dragover-stage');
-  });
-  viewportEl.addEventListener('drop', async (e) => {
-    e.preventDefault();
-    dragDepth = 0;
-    viewportEl.classList.remove('dragover-stage');
-    if (e.dataTransfer?.files?.length) {
-      await ingestFiles(e.dataTransfer.files, null);
-    }
+  document.querySelectorAll('[data-set-role]').forEach((btn) => {
+    btn.onclick = () => {
+      const step = getActiveStep();
+      const sub = getActiveSub(step);
+      if (!sub) return;
+      sub.role = btn.dataset.setRole;
+      reindexProject(state.project);
+      if (step) step.manualTextOverride = null;
+      scheduleSave();
+      renderAll();
+    };
   });
 
-  // Shelf B: Label & Parameter Controls
   document.getElementById('selectOtherFamilyLabel').onchange = (e) => {
     const step = getActiveStep();
     const sub = getActiveSub(step);
@@ -1607,23 +2911,6 @@ function wireGlobalEvents() {
     if (step) step.manualTextOverride = null;
     scheduleSave();
     renderAll();
-  };
-
-  document.getElementById('selectSubRole').onchange = (e) => {
-    const station = getActiveStation();
-    const step = getActiveStep(station);
-    const sub = getActiveSub(step);
-    if (!sub) return;
-    sub.role = e.target.value;
-    reindexProject(state.project);
-    if (step) step.manualTextOverride = null;
-    scheduleSave();
-    renderAll();
-  };
-
-  document.getElementById('btnToggleMoreParams').onclick = () => {
-    state.moreParamsOpen = !state.moreParamsOpen;
-    renderBottomDockAndShelf();
   };
 
   const onParamEdit = () => {
@@ -1637,8 +2924,8 @@ function wireGlobalEvents() {
       .map((s) => s.trim())
       .filter(Boolean);
     sub.params.qty = Math.max(1, Number(document.getElementById('paramQty').value) || 1);
-    sub.params.partCode = document.getElementById('paramPartCode').value.trim();
     sub.params.polarity = document.getElementById('paramPolarity').value;
+    sub.params.partCode = document.getElementById('paramPartCode').value.trim();
     sub.params.partName = document.getElementById('paramPartName').value.trim();
     sub.params.toolName = document.getElementById('paramToolName').value.trim();
     sub.params.toolSpec = document.getElementById('paramToolSpec').value.trim();
@@ -1647,24 +2934,29 @@ function wireGlobalEvents() {
     step.ctManualSec = ctRaw === '' ? null : Math.max(0, Number(ctRaw) || 0);
 
     scheduleSave();
-    renderBottomDockAndShelf();
+    renderRightTray();
     renderDraftingStage();
   };
 
   [
     'paramLocations',
     'paramQty',
-    'paramPartCode',
+    'paramStepCt',
     'paramPolarity',
+    'paramPartCode',
     'paramPartName',
     'paramToolName',
-    'paramToolSpec',
-    'paramStepCt'
+    'paramToolSpec'
   ].forEach((id) => {
     const el = document.getElementById(id);
     el.oninput = onParamEdit;
     el.onchange = onParamEdit;
   });
+
+  document.getElementById('btnToggleManualText').onclick = () => {
+    state.manualDrawerOpen = !state.manualDrawerOpen;
+    renderRightTray();
+  };
 
   const onManualTextChange = () => {
     const step = getActiveStep();
@@ -1674,11 +2966,10 @@ function wireGlobalEvents() {
       zh: document.getElementById('manualZh').value,
       en: document.getElementById('manualEn').value
     };
-    document.getElementById('btnResetAutoText').hidden = false;
     scheduleSave();
+    renderRightTray();
     renderDraftingStage();
   };
-
   ['manualVi', 'manualZh', 'manualEn'].forEach((id) => {
     document.getElementById(id).oninput = onManualTextChange;
   });
@@ -1687,23 +2978,13 @@ function wireGlobalEvents() {
     const step = getActiveStep();
     if (!step) return;
     step.manualTextOverride = null;
+    state.manualDrawerOpen = false;
     scheduleSave();
-    renderBottomDockAndShelf();
+    renderRightTray();
     renderDraftingStage();
   };
 
-  // Shelf C: Station OP & C.T Controls
-  document.getElementById('editStCode').onchange = (e) => {
-    const station = getActiveStation();
-    if (!station) return;
-    const newCode = e.target.value.trim() || station.stationCode;
-    station.stationCode = newCode;
-    station.family = detectStationFamily(newCode);
-    station.stationTitle = buildDefaultStationTitle(newCode, station.family);
-    scheduleSave();
-    renderAll();
-  };
-
+  // Station Footer & Zoom Controls
   document.getElementById('editStFamily').onchange = (e) => {
     const station = getActiveStation();
     if (!station) return;
@@ -1712,18 +2993,13 @@ function wireGlobalEvents() {
     scheduleSave();
     renderAll();
   };
-
-  const updateStationHc = (nextHc) => {
+  document.getElementById('editStHc').onchange = (e) => {
     const station = getActiveStation();
     if (!station) return;
-    station.hc = Math.max(1, Math.round(nextHc));
+    station.hc = Math.max(1, Number(e.target.value) || 1);
     scheduleSave();
     renderAll();
   };
-  document.getElementById('editStHc').onchange = (e) => updateStationHc(Number(e.target.value) || 1);
-  document.getElementById('btnOpMinus').onclick = () => updateStationHc((getActiveStation()?.hc || 1) - 1);
-  document.getElementById('btnOpPlus').onclick = () => updateStationHc((getActiveStation()?.hc || 1) + 1);
-
   document.getElementById('editStCtManual').onchange = (e) => {
     const station = getActiveStation();
     if (!station) return;
@@ -1732,19 +3008,6 @@ function wireGlobalEvents() {
     scheduleSave();
     renderAll();
   };
-  const nudgeStationCt = (delta) => {
-    const station = getActiveStation();
-    if (!station) return;
-    const cur =
-      station.ctManualSec != null
-        ? Number(station.ctManualSec)
-        : computeStationMetrics(station, state.project).effectiveCtSec || 10;
-    station.ctManualSec = Number(Math.max(0.5, cur + delta).toFixed(1));
-    scheduleSave();
-    renderAll();
-  };
-  document.getElementById('btnCtMinus').onclick = () => nudgeStationCt(-0.5);
-  document.getElementById('btnCtPlus').onclick = () => nudgeStationCt(0.5);
 
   document.getElementById('btnMoveStLeft').onclick = () => {
     const station = getActiveStation();
@@ -1772,161 +3035,30 @@ function wireGlobalEvents() {
   };
   document.getElementById('btnDeleteStation').onclick = () => {
     const station = getActiveStation();
-    if (!station) return;
-    if (state.project.stations.length <= 1) {
-      station.steps = [];
-    } else {
-      state.project.stations = state.project.stations.filter((s) => s.stationId !== station.stationId);
-    }
-    reindexProject(state.project);
-    ensureValidSelection();
-    scheduleSave();
-    renderAll();
+    if (station) deleteStationById(station.stationId);
   };
 
-  // Shelf D: Settings (Meanee Languages, Trilingual Library, Logo & PPE, Project Files)
-  document.getElementById('btnResetLangOrder').onclick = () => {
-    state.project.meta.langOrder = ['vi', 'en', 'zh'];
-    scheduleSave();
-    renderMeaneeLangBar();
-    renderDraftingStage();
-  };
-
-  document.getElementById('btnOpenLibrary').onclick = (e) => openLibraryDialog(e.currentTarget, null);
-  document.getElementById('btnEditThisInLib').onclick = (e) => {
-    const sub = getActiveSub();
-    openLibraryDialog(e.currentTarget, sub?.actionLabelId || null);
-  };
-
-  const onPpeChange = () => {
-    const m = state.project.meta;
-    m.brandText = document.getElementById('cfgBrandText').value;
-    m.version = document.getElementById('cfgVer').value || '1';
-    m.complianceIcons = {
-      esd: document.getElementById('chkEsd').checked,
-      rohs: document.getElementById('chkRohs').checked
-    };
-    m.ppeIcons = {
-      mask: document.getElementById('chkPpeMask').checked,
-      wristStrap: document.getElementById('chkPpeWrist').checked,
-      gloves: document.getElementById('chkPpeGloves').checked,
-      goggles: document.getElementById('chkPpeGoggles').checked
-    };
-    scheduleSave();
-    renderDraftingStage();
-  };
-
-  [
-    'cfgBrandText',
-    'cfgVer',
-    'chkEsd',
-    'chkRohs',
-    'chkPpeMask',
-    'chkPpeWrist',
-    'chkPpeGloves',
-    'chkPpeGoggles'
-  ].forEach((id) => {
-    const el = document.getElementById(id);
-    el.oninput = onPpeChange;
-    el.onchange = onPpeChange;
-  });
-
-  document.getElementById('btnUploadLogo').onclick = () => document.getElementById('fileUploadLogo').click();
-  document.getElementById('fileUploadLogo').onchange = async (e) => {
-    const f = e.target.files?.[0];
-    if (!f) return;
-    const meta = await readFileAsImageMeta(f);
-    state.project.meta.brandLogoDataUrl = meta.imageDataUrl;
-    scheduleSave();
-    renderDraftingStage();
-    e.target.value = '';
-  };
-  document.getElementById('btnClearLogo').onclick = () => {
-    state.project.meta.brandLogoDataUrl = '';
-    scheduleSave();
-    renderDraftingStage();
-  };
-
-  document.getElementById('btnDemoProject').onclick = async () => {
-    await saveGlobalLibraryFromProject(state.project);
-    const demo = buildDemoPthLineProject();
-    await applyGlobalLibraryToProject(demo);
-    state.project = demo;
-    state.activeStationId = null;
-    state.openShelf = null;
-    ensureValidSelection();
-    scheduleSave();
-    renderAll();
-    showToast('Đã nạp lưu trình mẫu 4 trạm chuẩn ISO B4');
-  };
-
-  document.getElementById('btnBlankProject').onclick = async () => {
-    await saveGlobalLibraryFromProject(state.project);
-    const st1 = createStation('A1');
-    const blank = createProject({ stations: [st1] });
-    await applyGlobalLibraryToProject(blank);
-    state.project = blank;
-    state.activeStationId = st1.stationId;
-    state.openShelf = null;
-    ensureValidSelection();
-    scheduleSave();
-    renderAll();
-    showToast('Đã tạo dự án trắng mới');
-  };
-
-  document.getElementById('btnExportJson').onclick = () => {
-    const blob = new Blob([JSON.stringify(state.project, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `MOIStudio_${state.project.meta.modelName || 'Line'}.json`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 2000);
-  };
-
-  document.getElementById('btnImportJson').onclick = () => document.getElementById('fileImportJson').click();
-  document.getElementById('fileImportJson').onchange = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      const parsed = JSON.parse(await file.text());
-      if (parsed && Array.isArray(parsed.stations)) {
-        await applyGlobalLibraryToProject(parsed);
-        state.project = reindexProject(parsed);
-        state.activeStationId = null;
-        state.openShelf = null;
-        ensureValidSelection();
-        scheduleSave();
-        renderAll();
-        showToast('Đã mở dự án thành công');
-      }
-    } catch {
-      alert('File JSON dự án không hợp lệ.');
-    }
-    e.target.value = '';
-  };
-
-  document.getElementById('btnPrintPdf').onclick = () => {
-    state.openShelf = null;
-    renderBottomDockAndShelf();
-    window.print();
-  };
-
-  document.getElementById('btnExportXlsx').onclick = async () => {
-    const btn = document.getElementById('btnExportXlsx');
-    btn.disabled = true;
-    try {
-      await exportProjectToXlsx(state.project);
-      showToast('Đã xuất file MOI (.xlsx) chuẩn A1:S55 khổ B4');
-    } finally {
-      btn.disabled = false;
-    }
-  };
-
-  // Auto-keep fit or update scaler on window resize
-  window.addEventListener('resize', () => {
+  const applyZoom = (nextPct) => {
+    state.zoomPct = Math.max(46, Math.min(138, Math.round(nextPct)));
+    document.getElementById('btnZoomFit').textContent = `${state.zoomPct}%`;
     syncSheetScalerBoxes();
-  });
+  };
+  document.getElementById('btnZoomOut').onclick = () => applyZoom(state.zoomPct - 8);
+  document.getElementById('btnZoomIn').onclick = () => applyZoom(state.zoomPct + 8);
+  document.getElementById('btnZoomFit').onclick = () => applyZoom(computeFitZoomPct());
+
+  draftingScroll.addEventListener(
+    'wheel',
+    (e) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        applyZoom(state.zoomPct + (e.deltaY < 0 ? 6 : -6));
+      }
+    },
+    { passive: false }
+  );
+
+  window.addEventListener('resize', () => syncSheetScalerBoxes());
 }
 
 // ================= BOOTSTRAP =================
@@ -1935,6 +3067,8 @@ async function boot() {
   initStaticControls();
   wireGlobalEvents();
 
+  await hydratePoolsFromIdb();
+
   try {
     const saved = await loadActiveProject();
     state.project = saved ? reindexProject(saved) : buildDemoPthLineProject();
@@ -1942,6 +3076,7 @@ async function boot() {
     state.project = buildDemoPthLineProject();
   }
 
+  seedAssetPoolFromProjectIfEmpty(state.project);
   state.project.meta.langOrder = resolveActiveLangOrder(state.project.meta);
   ensureValidSelection();
   renderAll();
