@@ -50,6 +50,38 @@
 
     <!-- Right Studio Actions -->
     <div class="ribbon-actions">
+      <button id="btnPpeConfig" class="btn" type="button" title="Cấu hình Logo, ESD/RoHS & Icon bảo hộ PPE trên Header">
+        <span>Logo &amp; PPE</span>
+      </button>
+
+      <div id="ppePopover" class="ppe-popover" hidden>
+        <div style="font-weight:800; font-size:12px; color:var(--accent-bright);">Cấu hình Header Biểu Mẫu MOI</div>
+        <div class="ctrl-grid">
+          <div class="field">
+            <label for="cfgBrandText">Chữ Logo</label>
+            <input id="cfgBrandText" type="text" placeholder="LITEON®" />
+          </div>
+          <div class="field">
+            <label for="cfgVer">Phiên bản (Ver)</label>
+            <input id="cfgVer" type="text" placeholder="1" />
+          </div>
+        </div>
+        <div style="display:flex; gap:6px;">
+          <button id="btnUploadLogo" class="btn btn-sm" style="flex:1;" type="button">Tải ảnh Logo</button>
+          <button id="btnClearLogo" class="btn btn-sm" type="button">Xóa ảnh</button>
+          <input id="fileUploadLogo" type="file" accept="image/*" hidden />
+        </div>
+        <div style="font-size:11px; font-weight:700; color:var(--text-muted); margin-top:2px;">Bật / Tắt biểu tượng quy chuẩn &amp; bảo hộ:</div>
+        <div class="ppe-check-grid">
+          <label><input id="chkEsd" type="checkbox" /> Tam giác ESD</label>
+          <label><input id="chkRohs" type="checkbox" /> Nhãn xanh RoHS</label>
+          <label><input id="chkPpeMask" type="checkbox" /> Khẩu trang</label>
+          <label><input id="chkPpeWrist" type="checkbox" /> Vòng tĩnh điện</label>
+          <label><input id="chkPpeGloves" type="checkbox" /> Găng tay</label>
+          <label><input id="chkPpeGoggles" type="checkbox" /> Kính bảo hộ</label>
+        </div>
+      </div>
+
       <button id="btnOpenLibrary" class="btn btn-lib-glow" type="button">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
@@ -156,17 +188,18 @@
             <input id="editStCtManual" type="number" min="0" step="0.1" placeholder="Tự cộng" />
           </div>
           <div class="field" style="grid-column: span 1;">
-            <label for="metaBadgeMode">Nhãn ảnh đơn</label>
-            <select id="metaBadgeMode">
-              <option value="STEP_ONLY">Chỉ Step</option>
-              <option value="ALWAYS_PXY">Luôn P.X.1</option>
-            </select>
+            <label for="editStDate">Ngày cập nhật</label>
+            <input id="editStDate" type="text" placeholder="YYYY/MM/DD" />
           </div>
         </div>
 
         <div class="field full">
-          <label for="editStTitleVi">Tên mô tả công đoạn</label>
-          <input id="editStTitleVi" type="text" placeholder="Mô tả công đoạn..." />
+          <label for="editStTitleVi">Station Description (Mô tả công đoạn)</label>
+          <textarea id="editStTitleVi" rows="2" placeholder="Mô tả công đoạn..."></textarea>
+        </div>
+        <div class="field full">
+          <label for="editStHistoryNote">Nội dung History Update</label>
+          <input id="editStHistoryNote" type="text" placeholder="Cập nhật toàn bộ nội dung..." />
         </div>
       </section>
 

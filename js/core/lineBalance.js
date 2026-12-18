@@ -13,7 +13,12 @@ import { reindexProject } from './schema.js';
 
 export function estimateSubMediaCtSec(sub, libOrProject = null) {
   // Auxiliary detail zoom or OK/NG reference images do not add physical handling time
-  if (sub.role === 'DETAIL_INSET' || sub.role === 'OK_NG_COMPARE') {
+  if (
+    sub.role === 'DETAIL_INSET' ||
+    sub.role === 'OK_NG_COMPARE' ||
+    sub.role === 'OK_SAMPLE' ||
+    sub.role === 'NG_SAMPLE'
+  ) {
     return 0;
   }
   const labelDef = findActionLabelById(sub.actionLabelId, libOrProject);

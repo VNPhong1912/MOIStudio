@@ -1,10 +1,14 @@
 /**
  * app.js
- * MOIStudio Pro Controller:
- * - Single Unified Right Control Dock: Meanee Ordered Language Bar -> 1. Công đoạn -> 2. Nội dung công đoạn (zero small thumbnail clutter)
+ * MOIStudio Pro Controller — ISO B4 (353 x 250 mm, A1:S54 + Row 55 Sign-off) Edition:
+ * - Single Unified Right Control Dock: Meanee Ordered Language Bar -> 1. Công đoạn -> 2. Nội dung công đoạn
  * - Unbroken Single-Line Top Ribbon: Model / FG P/N / Doc No + Excel-Sheet Process Flow Strip (A1 -> A2 -> A3...)
- * - Direct-on-Sheet WYSIWYG Canvas Annotation right on the large B4 MOI Engineering Sheet
- * - Standalone Trilingual (VI · ZH · EN) Library Window (<dialog> + Detachable OS Window via BroadcastChannel)
+ * - Exact `Mẫu MOI mới` Live Preview & .xlsx Sync:
+ *     * Times New Roman 11pt Black (#000000) inside Framed Floating TextBoxes directly beneath Step photos
+ *     * Flush corner tags: "STEP X" (orange, top-left), "P.X.Y" (cyan, top-right on multi-photo steps),
+ *       "OK" (green, top-right) & "NG" (red, top-right) stacked vertically on right without TextBox
+ *     * Configurable Company Logo + ESD/RoHS + PPE Safety Icons
+ *     * Conditional bottom-docked Tool/Equipment & 2-up BOM tables (hidden when empty to maximize photo space)
  */
 
 import {
@@ -21,6 +25,7 @@ import {
 
 import {
   SUB_ROLES,
+  isOkNgRole,
   createProject,
   createStation,
   reindexProject,
@@ -40,7 +45,11 @@ import {
   saveGlobalLibraryFromProject,
   buildDemoPthLineProject
 } from '../storage/idbStore.js';
-import { renderSubMediaIntoRect } from '../export/imageBaker.js';
+import {
+  renderSubMediaIntoRect,
+  drawHeaderLeftBrandAndCompliance,
+  drawHeaderRightPpeIcons
+} from '../export/imageBaker.js';
 import { exportProjectToXlsx } from '../export/xlsxExporter.js';
 import { LibraryWindowController, LIB_SYNC_CHANNEL } from './libraryWindow.js';
 
@@ -50,11 +59,12 @@ const state = {
   activeStepId: null,
   activeSubId: null,
   sheetTool: 'SELECT', // 'SELECT' | 'REGION_BOX' | 'SEQ_PIN' | 'LOUPE' | 'OK_TAG' | 'NG_TAG'
-  zoomPct: 94,
+  zoomPct: 90,
   pendingSubUploadStepId: null,
+  pendingSubUploadRole: 'CHAINED_ACTION',
   lastModalOpener: null,
   imageCache: new Map(),
-  dragBox: null // { canvas, sub, img, startU, startV, curU, curV }
+  dragBox: null
 };
 
 let libController = null;
@@ -307,6 +317,25 @@ function refreshPolarityDropdown() {
   if (prev && polMap[prev]) polSel.value = prev;
 }
 
+function syncPpePopoverControls() {
+  const m = state.project.meta;
+  m.complianceIcons = m.complianceIcons || { esd: true, rohs: true };
+  m.ppeIcons = m.ppeIcons || { mask: true, wristStrap: true, gloves: true, goggles: false };
+
+  if (document.activeElement !== document.getElementById('cfgBrandText')) {
+    document.getElementById('cfgBrandText').value = m.brandText ?? 'LITEON®';
+  }
+  if (document.activeElement !== document.getElementById('cfgVer')) {
+    document.getElementById('cfgVer').value = m.version ?? '1';
+  }
+  document.getElementById('chkEsd').checked = m.complianceIcons.esd !== false;
+  document.getElementById('chkRohs').checked = m.complianceIcons.rohs !== false;
+  document.getElementById('chkPpeMask').checked = Boolean(m.ppeIcons.mask);
+  document.getElementById('chkPpeWrist').checked = Boolean(m.ppeIcons.wristStrap);
+  document.getElementById('chkPpeGloves').checked = Boolean(m.ppeIcons.gloves);
+  document.getElementById('chkPpeGoggles').checked = Boolean(m.ppeIcons.goggles);
+}
+
 // ================= TOP RIBBON: TITLE META + EXCEL PROCESS SHEET TRACK =================
 function renderTopRibbon() {
   const m = state.project.meta;
@@ -317,9 +346,10 @@ function renderTopRibbon() {
     document.getElementById('metaFgPn').value = m.fgPn || '';
   }
   if (document.activeElement !== document.getElementById('metaDocNo')) {
-    document.getElementById('metaDocNo').value = m.docNoPrefix ?? 'MOI-';
+    document.getElementById('metaDocNo').value = m.docNoPrefix ?? 'IED-31308QMS';
   }
   document.getElementById('zoomReadout').textContent = `${state.zoomPct}%`;
+  syncPpePopoverControls();
 
   const track = document.getElementById('excelSheetTrack');
   track.innerHTML = state.project.stations
@@ -399,8 +429,6 @@ function renderRightDock() {
   refreshPolarityDropdown();
 
   const station = getActiveStation();
-  document.getElementById('metaBadgeMode').value = state.project.meta.singleImageBadgeMode || 'STEP_ONLY';
-
   if (!station) return;
 
   // Section 1: CÔNG ĐOẠN
@@ -414,18 +442,24 @@ function renderRightDock() {
   if (document.activeElement !== document.getElementById('editStCtManual')) {
     document.getElementById('editStCtManual').value = station.ctManualSec ?? '';
   }
+  if (document.activeElement !== document.getElementById('editStDate')) {
+    document.getElementById('editStDate').value = station.historyDate || state.project.meta.updatedDate || '';
+  }
   if (document.activeElement !== document.getElementById('editStTitleVi')) {
     document.getElementById('editStTitleVi').value = station.stationTitle?.vi || '';
   }
+  if (document.activeElement !== document.getElementById('editStHistoryNote')) {
+    document.getElementById('editStHistoryNote').value = station.historyNote || '';
+  }
 
-  // Section 2: NỘI DUNG CÔNG ĐOẠN (Text-Only Compact Step & P.X.Y Layer List)
+  // Section 2: NỘI DUNG CÔNG ĐOẠN (Text-Only Compact Step & P.X.Y / OK / NG Layer List)
   const totalPhotos = station.steps.reduce((a, s) => a + s.subItems.length, 0);
-  document.getElementById('stepCountSummary').textContent = `${station.steps.length} step · ${totalPhotos} mục`;
+  document.getElementById('stepCountSummary').textContent = `${station.steps.length} step · ${totalPhotos} ảnh`;
 
   const listEl = document.getElementById('stepLayerList');
   if (station.steps.length === 0) {
     listEl.innerHTML = `<div style="padding:12px; text-align:center; color:var(--text-dim); font-size:11.5px; border:1px solid var(--border-hairline); border-radius:7px;">
-      Công đoạn <strong>${escapeHtml(station.stationCode)}</strong> chưa có bước thao tác. Hãy thả ảnh vào ô phía trên.
+      Công đoạn <strong>${escapeHtml(station.stationCode)}</strong> chưa có ảnh. Hãy thả ảnh vào ô phía trên.
     </div>`;
   } else {
     listEl.innerHTML = station.steps
@@ -433,20 +467,34 @@ function renderRightDock() {
         const isActStep = stp.stepId === state.activeStepId;
         const ctVal = computeStepCtSec(stp, state.project);
         const canMergeUp = idx > 0;
+        const mainCount = stp.subItems.filter((s) => !isOkNgRole(s.role)).length;
 
         const pxyChipsHtml = stp.subItems
           .map((sub) => {
             const isActSub = sub.subId === state.activeSubId;
+            const isRef = isOkNgRole(sub.role);
             const lbl = findActionLabelById(sub.actionLabelId, state.project);
             const locs = Array.isArray(sub.params.locations)
               ? sub.params.locations.join(',')
               : sub.params.locations;
+            const codeColor =
+              sub.role === 'OK_SAMPLE'
+                ? '#22c55e'
+                : sub.role === 'NG_SAMPLE'
+                ? '#ef4444'
+                : '';
 
             return `<div class="pxy-chip ${isActSub ? 'active' : ''}" data-step-id="${stp.stepId}" data-sub-id="${sub.subId}">
-              <span class="pxy-code">${escapeHtml(sub.badge)}</span>
-              <span class="pxy-label-text">${escapeHtml(lbl.shortName.vi)}${locs ? ` (${escapeHtml(locs)})` : ''}</span>
+              <span class="pxy-code" style="${codeColor ? `color:${codeColor};` : ''}">${escapeHtml(sub.badge)}</span>
+              <span class="pxy-label-text">${
+                isRef
+                  ? sub.role === 'OK_SAMPLE'
+                    ? 'Ảnh chuẩn OK'
+                    : 'Ảnh lỗi NG'
+                  : `${escapeHtml(lbl.shortName.vi)}${locs ? ` (${escapeHtml(locs)})` : ''}`
+              }</span>
               ${
-                stp.subItems.length > 1
+                stp.subItems.length > 1 && !isRef
                   ? `<button type="button" class="micro-btn" data-act="split-sub" data-step-id="${stp.stepId}" data-sub-id="${sub.subId}" title="Tách thành Step riêng">↱</button>`
                   : ''
               }
@@ -458,18 +506,20 @@ function renderRightDock() {
         return `<div class="step-layer ${isActStep ? 'active' : ''}">
           <div class="step-layer-top">
             <div class="step-num-title">
-              <span>Step ${stp.stepNo}</span>
+              <span>STEP ${stp.stepNo}</span>
               <span class="step-ct-micro">${ctVal}s</span>
             </div>
             <div class="layer-tools">
-              <button type="button" class="micro-btn" style="color:var(--accent-bright);" data-act="add-sub-img" data-step-id="${stp.stepId}" title="Thêm ảnh con cấp 2 vào Step ${stp.stepNo}">+P.${stp.stepNo}.${stp.subItems.length + 1}</button>
+              <button type="button" class="micro-btn" style="color:var(--accent-bright);" data-act="add-sub-img" data-role="CHAINED_ACTION" data-step-id="${stp.stepId}" title="Thêm ảnh con P.${stp.stepNo}.${mainCount + 1}">+P.${stp.stepNo}.${mainCount + 1}</button>
+              <button type="button" class="micro-btn" style="color:#22c55e;" data-act="add-sub-img" data-role="OK_SAMPLE" data-step-id="${stp.stepId}" title="Thêm ảnh mẫu OK góc xanh lá">+OK</button>
+              <button type="button" class="micro-btn" style="color:#f43f5e;" data-act="add-sub-img" data-role="NG_SAMPLE" data-step-id="${stp.stepId}" title="Thêm ảnh mẫu NG góc đỏ">+NG</button>
               ${
                 canMergeUp
-                  ? `<button type="button" class="micro-btn" data-act="merge-up" data-step-id="${stp.stepId}" title="Gộp vào Step ${stp.stepNo - 1} thành P.${stp.stepNo - 1}.x">↳Gộp</button>`
+                  ? `<button type="button" class="micro-btn" data-act="merge-up" data-step-id="${stp.stepId}" title="Gộp lên Step ${stp.stepNo - 1}">↳Gộp</button>`
                   : ''
               }
-              <button type="button" class="micro-btn" data-act="step-up" data-step-id="${stp.stepId}" title="Đưa lên">▲</button>
-              <button type="button" class="micro-btn" data-act="step-down" data-step-id="${stp.stepId}" title="Đưa xuống">▼</button>
+              <button type="button" class="micro-btn" data-act="step-up" data-step-id="${stp.stepId}">▲</button>
+              <button type="button" class="micro-btn" data-act="step-down" data-step-id="${stp.stepId}">▼</button>
             </div>
           </div>
           <div class="pxy-chip-row">${pxyChipsHtml}</div>
@@ -478,7 +528,6 @@ function renderRightDock() {
       .join('');
   }
 
-  // Bind text-only Step & P.X.Y layer events
   listEl.querySelectorAll('.pxy-chip').forEach((chip) => {
     chip.onclick = (e) => {
       if (e.target.closest('button')) return;
@@ -491,6 +540,7 @@ function renderRightDock() {
   listEl.querySelectorAll('[data-act="add-sub-img"]').forEach((btn) => {
     btn.onclick = () => {
       state.pendingSubUploadStepId = btn.dataset.stepId;
+      state.pendingSubUploadRole = btn.dataset.role || 'CHAINED_ACTION';
       document.getElementById('fileSubPhoto').click();
     };
   });
@@ -511,7 +561,7 @@ function renderRightDock() {
       ensureValidSelection();
       scheduleSave();
       renderAll();
-      showToast('Đã tách ảnh con thành Step độc lập');
+      showToast('Đã tách thành Step độc lập');
     };
   });
 
@@ -583,13 +633,10 @@ function renderRightDock() {
     </optgroup>
   `;
 
+  // Always show Role selector so any photo can be switched between Primary / P.X.Y / OK / NG
   const subRoleWrap = document.getElementById('subRoleWrap');
-  if (step.subItems.length > 1 && sub.subIndex > 1) {
-    subRoleWrap.hidden = false;
-    document.getElementById('selectSubRole').value = sub.role || 'CHAINED_ACTION';
-  } else {
-    subRoleWrap.hidden = true;
-  }
+  subRoleWrap.hidden = step.subItems.length <= 1 && !isOkNgRole(sub.role);
+  document.getElementById('selectSubRole').value = sub.role || 'PRIMARY_ACTION';
 
   syncActiveSubInputs(step, sub);
 }
@@ -632,7 +679,14 @@ function renderCompiledPreview(step) {
   const box = document.getElementById('previewCompiledText');
   box.innerHTML =
     compiled.lines.length > 0
-      ? compiled.lines.map((ln) => `<div style="margin-bottom:3px;">${escapeHtml(ln.text)}</div>`).join('')
+      ? compiled.lines
+          .map(
+            (ln) =>
+              `<div style="margin-bottom:3px; font-family:'Times New Roman', Times, serif; font-size:13px;">${escapeHtml(
+                ln.text
+              )}</div>`
+          )
+          .join('')
       : `<span style="color:var(--text-dim);">Hãy bật ít nhất 1 ngôn ngữ ở thanh trên cùng.</span>`;
 
   document.getElementById('btnResetAutoText').hidden = !step.manualTextOverride;
@@ -654,7 +708,7 @@ function renderCompiledPreview(step) {
   }
 }
 
-// ================= LEFT / CENTER B4 MOI SHEET + DIRECT WYSIWYG ANNOTATION =================
+// ================= LEFT / CENTER ISO B4 (353 x 250 mm) MOI SHEET PREVIEW =================
 function renderDraftingStage() {
   const stageEl = document.getElementById('draftingStage');
   const station = getActiveStation();
@@ -663,108 +717,212 @@ function renderDraftingStage() {
     return;
   }
 
-  const pages = solveStationPages(station, state.project, 10);
+  const pages = solveStationPages(station, state.project, 8);
   const scale = state.zoomPct / 100;
   const toolArmed = state.sheetTool !== 'SELECT';
 
   stageEl.innerHTML = pages
     .map((pg, pgIdx) => {
       const h = pg.header;
-      const gridStyle = `grid-template-columns: repeat(${pg.grid.cols}, 1fr); grid-template-rows: repeat(${pg.grid.rows}, 1fr);`;
+      const fgDisplay = String(h.fgPn || '').toUpperCase().startsWith('FG')
+        ? h.fgPn
+        : `FG PN: ${h.fgPn}`;
 
-      const cellsHtml =
-        pg.cells.length === 0
-          ? `<div style="display:grid; place-items:center; border:1.5px dashed #cbd5e1; color:#64748b; font-size:13.5px;">
-               Thả ảnh thao tác vào mục "Nội dung công đoạn" bên phải để tự động dàn tờ MOI khổ B4
+      // Build floating photo canvases & floating TextBoxes inside clean white A7:S{wsEndRow} workspace
+      const floatingElements = [];
+
+      if (pg.clusters.length === 0 && pg.okNgRects.length === 0) {
+        floatingElements.push(
+          `<div style="position:absolute; inset:18px; display:grid; place-items:center; border:1.5px dashed #cbd5e1; color:#64748b; font-size:15px;">
+             Thả ảnh thao tác vào mục "Nội dung công đoạn" bên phải để tạo Step, nhãn góc STEP / P.X.Y và TextBox
+           </div>`
+        );
+      } else {
+        for (const cluster of pg.clusters) {
+          for (const pItem of cluster.photoRects) {
+            const r = pItem.rect;
+            const isAct = pItem.sub.subId === state.activeSubId;
+            floatingElements.push(
+              `<canvas class="moi-floating-photo ${isAct ? 'active-sub' : ''} ${toolArmed ? 'tool-armed' : ''}"
+                 width="580" height="400"
+                 style="left:${(r.x * 100).toFixed(2)}%; top:${(r.y * 100).toFixed(2)}%; width:${(
+                r.w * 100
+              ).toFixed(2)}%; height:${(r.h * 100).toFixed(2)}%;"
+                 data-step-id="${cluster.step.stepId}"
+                 data-sub-id="${pItem.sub.subId}"></canvas>`
+            );
+          }
+
+          // Framed Floating TextBox directly beneath Step photos (Times New Roman 11pt Black)
+          const tb = cluster.textBoxRect;
+          const isStepSel = cluster.step.stepId === state.activeStepId;
+          const linesHtml = cluster.compiled.lines
+            .map((ln) => `<div class="moi-line">${escapeHtml(ln.text)}</div>`)
+            .join('');
+
+          floatingElements.push(
+            `<div class="moi-floating-textbox ${isStepSel ? 'selected' : ''}"
+               style="left:${(tb.x * 100).toFixed(2)}%; top:${(tb.y * 100).toFixed(2)}%; width:${(
+              tb.w * 100
+            ).toFixed(2)}%; height:${(tb.h * 100).toFixed(2)}%;"
+               data-step-id="${cluster.step.stepId}">
+               ${linesHtml}
              </div>`
-          : pg.cells
-              .map((cell) => {
-                const isSel = cell.step.stepId === state.activeStepId;
-                const subCanvases = cell.step.subItems
-                  .map(
-                    (sub) =>
-                      `<canvas class="moi-sub-canvas ${sub.subId === state.activeSubId ? 'active-sub' : ''} ${
-                        toolArmed ? 'tool-armed' : ''
-                      }"
-                         width="540" height="360"
-                         data-step-id="${cell.step.stepId}"
-                         data-sub-id="${sub.subId}"></canvas>`
-                  )
-                  .join('');
+          );
+        }
 
-                const linesHtml = cell.compiled.lines
-                  .map((ln) => `<div class="moi-line">${escapeHtml(ln.text)}</div>`)
-                  .join('');
+        // Right-hand OK / NG Vertical Comparison Column (no TextBox!)
+        for (const refItem of pg.okNgRects) {
+          const r = refItem.rect;
+          const isAct = refItem.sub.subId === state.activeSubId;
+          floatingElements.push(
+            `<canvas class="moi-floating-photo ${isAct ? 'active-sub' : ''} ${toolArmed ? 'tool-armed' : ''}"
+               width="560" height="380"
+               style="left:${(r.x * 100).toFixed(2)}%; top:${(r.y * 100).toFixed(2)}%; width:${(
+              r.w * 100
+            ).toFixed(2)}%; height:${(r.h * 100).toFixed(2)}%;"
+               data-step-id="${refItem.stepId}"
+               data-sub-id="${refItem.sub.subId}"></canvas>`
+          );
+        }
+      }
 
-                return `<div class="moi-step-slot ${isSel ? 'selected' : ''}" data-step-id="${cell.step.stepId}">
-                  <div class="moi-media-zone mode-${cell.subLayout.mode}" style="flex: 0 0 ${cell.imageHeightPct}%;">
-                    ${subCanvases}
-                  </div>
-                  <div class="moi-text-zone" style="flex: 1;">
-                    ${linesHtml}
-                  </div>
-                </div>`;
-              })
-              .join('');
-
+      // Conditional Bottom-Docked Tool/Equipment (3 cols: Tool/Equipment | Spec | Chú ý) & 2-Up BOM Table
       const bt = pg.bomAndTools;
-      let bottomTableHtml = '';
-      if (bt.toolPairedRows.length > 0 || bt.bomPairedRows.length > 0) {
-        const rows = [];
-        if (bt.toolPairedRows.length > 0) {
-          rows.push(`<tr>
-            <th>DỤNG CỤ &amp; ĐỒ GÁ / TOOLS &amp; FIXTURES (1)</th>
-            <th>DỤNG CỤ &amp; ĐỒ GÁ / TOOLS &amp; FIXTURES (2)</th>
-          </tr>`);
-          for (const [t1, t2] of bt.toolPairedRows) {
-            rows.push(`<tr>
-              <td>${t1 ? escapeHtml(`${t1.toolName} | Spec: ${t1.toolSpec}`) : ''}</td>
-              <td>${t2 ? escapeHtml(`${t2.toolName} | Spec: ${t2.toolSpec}`) : ''}</td>
-            </tr>`);
-          }
-        }
-        if (bt.bomPairedRows.length > 0) {
-          rows.push(`<tr>
-            <th>MÃ LIỆU BOM / TÊN LIỆU / SL / VỊ TRÍ (1)</th>
-            <th>MÃ LIỆU BOM / TÊN LIỆU / SL / VỊ TRÍ (2)</th>
-          </tr>`);
-          for (const [b1, b2] of bt.bomPairedRows) {
-            rows.push(`<tr>
-              <td>${b1 ? escapeHtml(`P/N: ${b1.partCode} | ${b1.partName} | Qty: ${b1.qty} | Loc: ${b1.remark}`) : ''}</td>
-              <td>${b2 ? escapeHtml(`P/N: ${b2.partCode} | ${b2.partName} | Qty: ${b2.qty} | Loc: ${b2.remark}`) : ''}</td>
-            </tr>`);
-          }
-        }
-        bottomTableHtml = `<table class="moi-bottom-table">${rows.join('')}</table>`;
+      let bottomTablesHtml = '';
+      if (bt.hasTools) {
+        bottomTablesHtml += `
+          <table class="moi-bottom-table">
+            <colgroup><col style="width:21%;"/><col style="width:21%;"/><col style="width:58%;"/></colgroup>
+            <tr><th>Tool/Equipment</th><th>Spec</th><th>Chú ý</th></tr>
+            ${bt.tools
+              .map(
+                (t) =>
+                  `<tr><td>${escapeHtml(t.toolName)}</td><td>${escapeHtml(t.toolSpec)}</td><td>${escapeHtml(
+                    t.toolNote || ''
+                  )}</td></tr>`
+              )
+              .join('')}
+          </table>`;
+      }
+      if (bt.hasBom) {
+        bottomTablesHtml += `
+          <table class="moi-bottom-table">
+            <colgroup>
+              <col style="width:16%;"/><col style="width:6%;"/><col style="width:17%;"/><col style="width:13%;"/>
+              <col style="width:16%;"/><col style="width:6%;"/><col style="width:16%;"/><col style="width:10%;"/>
+            </colgroup>
+            <tr>
+              <th>BOM PN</th><th>Usage</th><th>PN Description</th><th>Remark</th>
+              <th>BOM PN</th><th>Usage</th><th>PN Description</th><th>Remark</th>
+            </tr>
+            ${bt.bomPairedRows
+              .map(
+                ([b1, b2]) => `<tr>
+                  <td>${b1 ? escapeHtml(b1.partCode) : ''}</td>
+                  <td style="text-align:center;">${b1 ? escapeHtml(b1.qty) : ''}</td>
+                  <td>${b1 ? escapeHtml(b1.partName) : ''}</td>
+                  <td>${b1 ? escapeHtml(b1.remark) : ''}</td>
+                  <td>${b2 ? escapeHtml(b2.partCode) : ''}</td>
+                  <td style="text-align:center;">${b2 ? escapeHtml(b2.qty) : ''}</td>
+                  <td>${b2 ? escapeHtml(b2.partName) : ''}</td>
+                  <td>${b2 ? escapeHtml(b2.remark) : ''}</td>
+                </tr>`
+              )
+              .join('')}
+          </table>`;
       }
 
       return `<article class="moi-sheet" data-page-idx="${pgIdx}" style="transform: scale(${scale}); margin-bottom: ${
-        (scale - 1) * 700
+        (scale - 1) * 760
       }px;">
-        <div class="moi-banner">MANUFACTURING OPERATION INSTRUCTION (MOI / HƯỚNG DẪN THAO TÁC SẢN XUẤT / 制造作业指导书)</div>
+        <!-- Rows 1..2 Banner -->
+        <div class="moi-top-banner">
+          <div class="moi-banner-left" data-open-ppe="1" title="Click để đổi Logo / ESD / RoHS">
+            <canvas class="moi-hdr-left-cvs" width="320" height="54" style="width:100%; height:42px;"></canvas>
+          </div>
+          <div class="moi-banner-center">
+            <div>HƯỚNG DẪN THAO TÁC SẢN XUẤT</div>
+            <div>MANUFACTURING OPERATION INSTRUCTION</div>
+          </div>
+          <div class="moi-banner-right" data-open-ppe="1" title="Click để bật/tắt các biểu tượng bảo hộ PPE">
+            <canvas class="moi-hdr-right-cvs" width="260" height="54" style="width:100%; height:42px;"></canvas>
+          </div>
+        </div>
+
+        <!-- Rows 3..6 Exact 12-Field Header matching Mẫu MOI mới -->
         <table class="moi-header-table">
+          <colgroup>
+            <col style="width:11%;"/><col style="width:6%;"/><col style="width:26%;"/>
+            <col style="width:9%;"/><col style="width:22%;"/><col style="width:7%;"/>
+            <col style="width:11%;"/><col style="width:8%;"/>
+          </colgroup>
           <tr>
-            <th>Model</th><td>${escapeHtml(h.modelName)}</td>
-            <th>FG P/N</th><td>${escapeHtml(h.fgPn)}</td>
-            <th>Doc No</th><td>${escapeHtml(h.docNo)}</td>
-            <th>Ver / Page</th><td>${escapeHtml(h.version)} (${pg.pageLabel})</td>
+            <th>Model</th>
+            <th>Page</th>
+            <td rowspan="4" style="font-weight:600;">${escapeHtml(fgDisplay)}</td>
+            <th>Station.No</th>
+            <th>Station Description</th>
+            <th>UPH</th>
+            <th>History Update</th>
+            <th>${escapeHtml(h.updatedDate)}</th>
           </tr>
           <tr>
-            <th>Station</th><td style="color:#0284c7; font-size:12.5px;">${escapeHtml(h.stationCode)}</td>
-            <th>Station Name</th><td colspan="3">${escapeHtml(h.stationDesc)}</td>
-            <th>HC / CT / UPH</th><td>HC: ${h.hc} | CT: ${h.ctSec}s | UPH: ${h.uph}</td>
+            <td>${escapeHtml(h.modelName)}</td>
+            <td>${escapeHtml(pg.pageLabel)}</td>
+            <td>${escapeHtml(h.stationCode)}</td>
+            <td rowspan="3">${escapeHtml(h.stationDesc)}</td>
+            <td>${escapeHtml(h.uph)}</td>
+            <td colspan="2" rowspan="3">${escapeHtml(h.historyNote)}</td>
+          </tr>
+          <tr>
+            <th>Doc.No</th>
+            <th>Ver</th>
+            <th>HC</th>
+            <th>C.T(Sec)</th>
+          </tr>
+          <tr>
+            <td>${escapeHtml(h.docNo)}</td>
+            <td>${escapeHtml(h.version)}</td>
+            <td>${escapeHtml(h.hc)}</td>
+            <td>${escapeHtml(h.ctSec)}</td>
           </tr>
         </table>
-        <div class="moi-grid" style="${gridStyle}">
-          ${cellsHtml}
+
+        <!-- Rows 7..wsEndRow Clean White Floating Workspace -->
+        <div class="moi-floating-workspace">
+          ${floatingElements.join('')}
         </div>
-        ${bottomTableHtml}
+
+        <!-- Conditional Bottom-Docked Tool/Equipment & BOM Tables (Rows ..54) -->
+        ${bottomTablesHtml}
+
+        <!-- Row 55 Sign-off Bar -->
+        <div class="moi-signoff-bar">
+          <div>Prepared by: ${escapeHtml(h.preparedBy || '')}</div>
+          <div>Approved by: ${escapeHtml(h.approvedBy1 || '')}</div>
+          <div>Approved by: ${escapeHtml(h.approvedBy2 || '')}</div>
+        </div>
       </article>`;
     })
     .join('');
 
-  // Render & attach direct WYSIWYG annotation listeners onto every photo canvas on the large MOI sheet
-  stageEl.querySelectorAll('.moi-sub-canvas').forEach((cvs) => {
+  // Render Header Left & Right Banner Canvases
+  stageEl.querySelectorAll('.moi-hdr-left-cvs').forEach((cvs) => {
+    drawHeaderLeftBrandAndCompliance(cvs, state.project.meta);
+  });
+  stageEl.querySelectorAll('.moi-hdr-right-cvs').forEach((cvs) => {
+    drawHeaderRightPpeIcons(cvs, state.project.meta);
+  });
+  stageEl.querySelectorAll('[data-open-ppe]').forEach((el) => {
+    el.onclick = (e) => {
+      e.stopPropagation();
+      document.getElementById('ppePopover').hidden = false;
+    };
+  });
+
+  // Render & attach direct WYSIWYG annotation listeners onto every floating photo canvas
+  stageEl.querySelectorAll('.moi-floating-photo').forEach((cvs) => {
     const stp = station.steps.find((s) => s.stepId === cvs.dataset.stepId);
     const sub = stp?.subItems.find((m) => m.subId === cvs.dataset.subId);
     if (!sub) return;
@@ -780,7 +938,6 @@ function renderDraftingStage() {
         h: cvs.height
       });
 
-      // Rubber-band box preview while dragging directly on the MOI sheet
       if (state.dragBox && state.dragBox.canvas === cvs) {
         const { drawX, drawY, drawW, drawH } = computeCanvasContainRect(cvs, cached);
         const x1 = drawX + Math.min(state.dragBox.startU, state.dragBox.curU) * drawW;
@@ -788,7 +945,7 @@ function renderDraftingStage() {
         const bw = Math.abs(state.dragBox.curU - state.dragBox.startU) * drawW;
         const bh = Math.abs(state.dragBox.curV - state.dragBox.startV) * drawH;
         ctx.save();
-        ctx.strokeStyle = '#22d3ee';
+        ctx.strokeStyle = '#00b0f0';
         ctx.lineWidth = 3;
         ctx.setLineDash([6, 4]);
         ctx.strokeRect(x1, y1, bw, bh);
@@ -810,24 +967,14 @@ function renderDraftingStage() {
         return;
       }
 
-      if (switchedSelection) {
-        renderRightDock();
-      }
+      if (switchedSelection) renderRightDock();
 
       const img = state.imageCache.get(sub.imageDataUrl) || null;
       const pt = pointerEventToCanvasUv(ev, cvs, img);
       sub.annotations = sub.annotations || [];
 
       if (state.sheetTool === 'REGION_BOX') {
-        state.dragBox = {
-          canvas: cvs,
-          sub,
-          img,
-          startU: pt.u,
-          startV: pt.v,
-          curU: pt.u,
-          curV: pt.v
-        };
+        state.dragBox = { canvas: cvs, sub, img, startU: pt.u, startV: pt.v, curU: pt.u, curV: pt.v };
         cvs.setPointerCapture(ev.pointerId);
         return;
       }
@@ -910,9 +1057,9 @@ function renderDraftingStage() {
     });
   });
 
-  stageEl.querySelectorAll('.moi-step-slot').forEach((slot) => {
-    slot.onclick = () => {
-      state.activeStepId = slot.dataset.stepId;
+  stageEl.querySelectorAll('.moi-floating-textbox').forEach((tbEl) => {
+    tbEl.onclick = () => {
+      state.activeStepId = tbEl.dataset.stepId;
       const stp = station.steps.find((s) => s.stepId === state.activeStepId);
       state.activeSubId = stp?.subItems?.[0]?.subId || null;
       renderAll();
@@ -925,7 +1072,7 @@ function setSheetTool(toolName) {
   document.querySelectorAll('[data-sheet-tool]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.sheetTool === toolName);
   });
-  document.querySelectorAll('.moi-sub-canvas').forEach((cvs) => {
+  document.querySelectorAll('.moi-floating-photo').forEach((cvs) => {
     cvs.classList.toggle('tool-armed', toolName !== 'SELECT');
   });
 }
@@ -939,7 +1086,6 @@ function renderAll() {
 
 // ================= GLOBAL EVENTS =================
 function wireGlobalEvents() {
-  // Top Title Meta (Model · FG P/N · Doc No)
   document.getElementById('metaModel').oninput = (e) => {
     state.project.meta.modelName = e.target.value;
     scheduleSave();
@@ -956,7 +1102,57 @@ function wireGlobalEvents() {
     renderDraftingStage();
   };
 
-  // Horizontal Excel Sheet Track smooth wheel scroll & chevron buttons
+  // Logo & PPE Popover Controls
+  const ppePop = document.getElementById('ppePopover');
+  const btnPpe = document.getElementById('btnPpeConfig');
+  btnPpe.onclick = (e) => {
+    e.stopPropagation();
+    ppePop.hidden = !ppePop.hidden;
+  };
+
+  const onPpeChange = () => {
+    const m = state.project.meta;
+    m.brandText = document.getElementById('cfgBrandText').value;
+    m.version = document.getElementById('cfgVer').value || '1';
+    m.complianceIcons = {
+      esd: document.getElementById('chkEsd').checked,
+      rohs: document.getElementById('chkRohs').checked
+    };
+    m.ppeIcons = {
+      mask: document.getElementById('chkPpeMask').checked,
+      wristStrap: document.getElementById('chkPpeWrist').checked,
+      gloves: document.getElementById('chkPpeGloves').checked,
+      goggles: document.getElementById('chkPpeGoggles').checked
+    };
+    scheduleSave();
+    renderDraftingStage();
+  };
+
+  ['cfgBrandText', 'cfgVer', 'chkEsd', 'chkRohs', 'chkPpeMask', 'chkPpeWrist', 'chkPpeGloves', 'chkPpeGoggles'].forEach(
+    (id) => {
+      const el = document.getElementById(id);
+      el.oninput = onPpeChange;
+      el.onchange = onPpeChange;
+    }
+  );
+
+  document.getElementById('btnUploadLogo').onclick = () => document.getElementById('fileUploadLogo').click();
+  document.getElementById('fileUploadLogo').onchange = async (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    const meta = await readFileAsImageMeta(f);
+    state.project.meta.brandLogoDataUrl = meta.imageDataUrl;
+    scheduleSave();
+    renderDraftingStage();
+    e.target.value = '';
+  };
+  document.getElementById('btnClearLogo').onclick = () => {
+    state.project.meta.brandLogoDataUrl = '';
+    scheduleSave();
+    renderDraftingStage();
+  };
+
+  // Horizontal Excel Sheet Track
   const sheetTrack = document.getElementById('excelSheetTrack');
   sheetTrack.addEventListener(
     'wheel',
@@ -968,14 +1164,9 @@ function wireGlobalEvents() {
     },
     { passive: false }
   );
-  document.getElementById('btnScrollSheetsLeft').onclick = () => {
-    sheetTrack.scrollBy({ left: -220, behavior: 'smooth' });
-  };
-  document.getElementById('btnScrollSheetsRight').onclick = () => {
-    sheetTrack.scrollBy({ left: 220, behavior: 'smooth' });
-  };
+  document.getElementById('btnScrollSheetsLeft').onclick = () => sheetTrack.scrollBy({ left: -220, behavior: 'smooth' });
+  document.getElementById('btnScrollSheetsRight').onclick = () => sheetTrack.scrollBy({ left: 220, behavior: 'smooth' });
 
-  // Add Station on Top Excel Sheet Track
   const handleAddStation = () => {
     const inp = document.getElementById('newStationInput');
     const code = inp.value.trim();
@@ -989,9 +1180,7 @@ function wireGlobalEvents() {
     inp.value = '';
     scheduleSave();
     renderAll();
-    setTimeout(() => {
-      sheetTrack.scrollTo({ left: sheetTrack.scrollWidth, behavior: 'smooth' });
-    }, 30);
+    setTimeout(() => sheetTrack.scrollTo({ left: sheetTrack.scrollWidth, behavior: 'smooth' }), 30);
     showToast(`Đã thêm sheet công đoạn ${code}`);
   };
   document.getElementById('btnAddStation').onclick = handleAddStation;
@@ -999,7 +1188,7 @@ function wireGlobalEvents() {
     if (e.key === 'Enter') handleAddStation();
   };
 
-  // Project Popover Menu
+  // Dropdowns outside click close
   const projMenu = document.getElementById('projectDropdown');
   const btnProjMenu = document.getElementById('btnProjectMenu');
   btnProjMenu.onclick = (e) => {
@@ -1010,11 +1199,13 @@ function wireGlobalEvents() {
     if (!projMenu.hidden && !e.target.closest('#projectDropdown') && !e.target.closest('#btnProjectMenu')) {
       projMenu.hidden = true;
     }
+    if (!ppePop.hidden && !e.target.closest('#ppePopover') && !e.target.closest('#btnPpeConfig') && !e.target.closest('[data-open-ppe]')) {
+      ppePop.hidden = true;
+    }
   });
 
-  // Meanee Language Order Reset
   document.getElementById('btnResetLangOrder').onclick = () => {
-    state.project.meta.langOrder = ['vi', 'zh', 'en'];
+    state.project.meta.langOrder = ['vi', 'en', 'zh'];
     scheduleSave();
     renderAll();
   };
@@ -1053,6 +1244,13 @@ function wireGlobalEvents() {
     scheduleSave();
     renderAll();
   };
+  document.getElementById('editStDate').oninput = (e) => {
+    const station = getActiveStation();
+    if (!station) return;
+    station.historyDate = e.target.value;
+    scheduleSave();
+    renderDraftingStage();
+  };
   document.getElementById('editStTitleVi').oninput = (e) => {
     const station = getActiveStation();
     if (!station) return;
@@ -1060,11 +1258,12 @@ function wireGlobalEvents() {
     scheduleSave();
     renderDraftingStage();
   };
-  document.getElementById('metaBadgeMode').onchange = (e) => {
-    state.project.meta.singleImageBadgeMode = e.target.value;
-    reindexProject(state.project);
+  document.getElementById('editStHistoryNote').oninput = (e) => {
+    const station = getActiveStation();
+    if (!station) return;
+    station.historyNote = e.target.value;
     scheduleSave();
-    renderAll();
+    renderDraftingStage();
   };
 
   document.getElementById('btnMoveStLeft').onclick = () => {
@@ -1135,7 +1334,7 @@ function wireGlobalEvents() {
   };
 
   document.getElementById('btnZoomOut').onclick = () => {
-    state.zoomPct = Math.max(60, state.zoomPct - 8);
+    state.zoomPct = Math.max(58, state.zoomPct - 8);
     renderTopRibbon();
     renderDraftingStage();
   };
@@ -1163,7 +1362,7 @@ function wireGlobalEvents() {
     ensureValidSelection();
     scheduleSave();
     renderAll();
-    showToast('Đã nạp lưu trình mẫu 4 công đoạn');
+    showToast('Đã nạp lưu trình mẫu chuẩn ISO B4');
   };
 
   document.getElementById('btnBlankProject').onclick = async () => {
@@ -1231,30 +1430,33 @@ function wireGlobalEvents() {
     btn.disabled = true;
     try {
       await exportProjectToXlsx(state.project);
-      showToast('Đã xuất file MOI (.xlsx) hoàn tất');
+      showToast('Đã xuất file MOI (.xlsx) chuẩn A1:S55');
     } finally {
       btn.disabled = false;
     }
   };
 
-  // Upload Dropzone in Section 2 ("Nội dung công đoạn")
+  // Upload Dropzone & Sub-Image / OK / NG Upload
   const dz = document.getElementById('photoDropzone');
   const fileInp = document.getElementById('fileUploadPhotos');
 
-  const ingestFiles = async (files, targetStepId = null) => {
+  const ingestFiles = async (files, targetStepId = null, role = 'CHAINED_ACTION') => {
     const station = getActiveStation();
     if (!station || !files || files.length === 0) return;
     let lastAdded = null;
     for (const file of [...files]) {
       if (!file.type.startsWith('image/')) continue;
       const meta = await readFileAsImageMeta(file);
-      lastAdded = addImageToStation(state.project, station.stationId, meta, { targetStepId });
+      lastAdded = addImageToStation(state.project, station.stationId, meta, {
+        targetStepId,
+        role: targetStepId ? role : 'PRIMARY_ACTION',
+        params: role === 'OK_SAMPLE' || role === 'NG_SAMPLE' ? { toolName: '' } : {}
+      });
     }
     if (lastAdded) {
       state.activeStepId = lastAdded.step.stepId;
       state.activeSubId = lastAdded.sub.subId;
-      // Auto-arm REGION_BOX when dropping into HI/DIP station for effortless boxing
-      if (station.family === 'HI_DIP') {
+      if (station.family === 'HI_DIP' && !isOkNgRole(lastAdded.sub.role)) {
         setSheetTool('REGION_BOX');
       }
     }
@@ -1279,8 +1481,9 @@ function wireGlobalEvents() {
   };
   document.getElementById('fileSubPhoto').onchange = async (e) => {
     const stepId = state.pendingSubUploadStepId;
+    const role = state.pendingSubUploadRole || 'CHAINED_ACTION';
     state.pendingSubUploadStepId = null;
-    await ingestFiles(e.target.files, stepId);
+    await ingestFiles(e.target.files, stepId, role);
     e.target.value = '';
   };
 
@@ -1291,23 +1494,20 @@ function wireGlobalEvents() {
     if (!sub) return;
     applyActionLabelToSubMedia(state.project, sub, e.target.value);
     if (step) step.manualTextOverride = null;
-    const def = findActionLabelById(sub.actionLabelId, state.project);
-    if (def.promptConfig?.focusTool && state.sheetTool !== 'SELECT') {
-      setSheetTool(def.promptConfig.focusTool);
-    }
     scheduleSave();
     renderAll();
   };
 
   document.getElementById('selectSubRole').onchange = (e) => {
-    const step = getActiveStep();
+    const station = getActiveStation();
+    const step = getActiveStep(station);
     const sub = getActiveSub(step);
     if (!sub) return;
     sub.role = e.target.value;
+    reindexProject(state.project);
     if (step) step.manualTextOverride = null;
     scheduleSave();
-    renderDraftingStage();
-    syncActiveSubInputs(step, sub);
+    renderAll();
   };
 
   const onParamEdit = () => {
@@ -1391,14 +1591,12 @@ async function boot() {
 
   try {
     const saved = await loadActiveProject();
-    state.project = saved || buildDemoPthLineProject();
+    state.project = saved ? reindexProject(saved) : buildDemoPthLineProject();
   } catch {
     state.project = buildDemoPthLineProject();
   }
 
-  // Ensure backwards-compatible migration to langOrder array
   state.project.meta.langOrder = resolveActiveLangOrder(state.project.meta);
-
   ensureValidSelection();
   renderAll();
 }

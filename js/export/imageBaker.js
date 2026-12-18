@@ -1,13 +1,16 @@
 /**
  * imageBaker.js
- * Renders a Step's composite media block (single photo or multi-photo P.X.1 + P.X.2...)
- * together with all %UV annotations (Region Boxes, Sequence Pins ①→②→③, Loupe Zoom insets,
- * OK/NG stamps, and P.X.Y top-left badges) onto a crisp offscreen HTMLCanvasElement -> PNG bytes.
+ * Precision technical image renderer matching `Mẫu MOI mới`:
+ * - Flush corner rectangular badges in Times New Roman Bold:
+ *   * Top-Left: "STEP X" in warm orange-amber (#ED7D31), black bold text
+ *   * Top-Right: "P.X.Y" in bright cyan (#00B0F0), "OK" in green (#00B050), "NG" in red (#FF0000), black bold text
+ * - Callout graphics matching factory reference:
+ *   * REGION_BOX: Bright cyan highlight frame (#00B0F0) + sleek orange leader arrow (#ED7D31) + optional location tag
+ *   * SEQ_PIN: Golden-yellow circle/oval (#FFC000) with black bold Times New Roman number (1, 2, 3...)
+ * - High-DPI Header Banner Bakers for Company Logo + ESD/RoHS (A1:D2) and PPE Safety Icons (O1:S2).
  */
 
-import { chooseSubMediaArrangement } from '../core/layoutSolver.js';
-
-function loadImageElement(src) {
+export function loadImageElement(src) {
   return new Promise((resolve) => {
     if (!src) {
       resolve(null);
@@ -21,31 +24,57 @@ function loadImageElement(src) {
   });
 }
 
-function drawRoundedRect(ctx, x, y, w, h, r) {
-  const radius = Math.min(r, w / 2, h / 2);
+function drawArrowLine(ctx, fromX, fromY, toX, toY, color = '#ed7d31', lineWidth = 2.4) {
+  const headLen = 9;
+  const angle = Math.atan2(toY - fromY, toX - fromX);
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = lineWidth;
   ctx.beginPath();
-  ctx.moveTo(x + radius, y);
-  ctx.arcTo(x + w, y, x + w, y + h, radius);
-  ctx.arcTo(x + w, y + h, x, y + h, radius);
-  ctx.arcTo(x, y + h, x, y, radius);
-  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.moveTo(fromX, fromY);
+  ctx.lineTo(toX, toY);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(toX, toY);
+  ctx.lineTo(toX - headLen * Math.cos(angle - Math.PI / 6), toY - headLen * Math.sin(angle - Math.PI / 6));
+  ctx.lineTo(toX - headLen * Math.cos(angle + Math.PI / 6), toY - headLen * Math.sin(angle + Math.PI / 6));
   ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawCornerTag(ctx, text, x, y, w, h, bgColor) {
+  ctx.save();
+  ctx.fillStyle = bgColor;
+  ctx.fillRect(x, y, w, h);
+  ctx.strokeStyle = '#1e293b';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x, y, w, h);
+
+  ctx.fillStyle = '#000000';
+  ctx.font = 'bold 13px "Times New Roman", Times, serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, x + w / 2, y + h / 2 + 0.5);
+  ctx.restore();
 }
 
 /**
- * Draw a single SubMedia photo + its %UV annotations + top-left P.X.Y / Step badge inside rect (rx, ry, rw, rh).
+ * Render a single SubMedia photo + its %UV annotations + flush Top-Left ("STEP X") and Top-Right ("P.X.Y" / "OK" / "NG") badges.
  */
-export function renderSubMediaIntoRect(ctx, img, sub, rect, showBadge = true) {
+export function renderSubMediaIntoRect(ctx, img, sub, rect, showBadges = true) {
   const { x: rx, y: ry, w: rw, h: rh } = rect;
 
-  // Frame background
   ctx.save();
-  drawRoundedRect(ctx, rx, ry, rw, rh, 6);
+  ctx.beginPath();
+  ctx.rect(rx, ry, rw, rh);
   ctx.fillStyle = '#0f172a';
   ctx.fill();
   ctx.clip();
 
-  // Letterbox contain fit so %UV coordinates on image remain 100% accurate
+  // Fill/cover or contain cleanly so %UV coordinates remain exact
   let drawX = rx;
   let drawY = ry;
   let drawW = rw;
@@ -65,42 +94,37 @@ export function renderSubMediaIntoRect(ctx, img, sub, rect, showBadge = true) {
     }
     ctx.drawImage(img, drawX, drawY, drawW, drawH);
   } else {
-    ctx.fillStyle = '#1e293b';
+    ctx.fillStyle = '#e2e8f0';
     ctx.fillRect(rx, ry, rw, rh);
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = 'bold 14px sans-serif';
+    ctx.fillStyle = '#475569';
+    ctx.font = '13px "Times New Roman", serif';
     ctx.textAlign = 'center';
-    ctx.fillText('Chưa có ảnh', rx + rw / 2, ry + rh / 2);
+    ctx.fillText('Chưa cấp ảnh', rx + rw / 2, ry + rh / 2);
   }
 
   const anns = sub.annotations || [];
 
-  // 1. Loupe Zoom Insets (native high-res crop)
+  // 1. Loupe Zoom Insets
   for (const ann of anns.filter((a) => a.type === 'LOUPE')) {
     if (!img) continue;
     const cx = drawX + (ann.xPct ?? 0.5) * drawW;
     const cy = drawY + (ann.yPct ?? 0.5) * drawH;
-    const rSrcPct = ann.rPct ?? 0.08;
+    const rSrcPct = ann.rPct ?? 0.085;
     const loupeSize = Math.min(drawW, drawH) * 0.34;
-    const lx = (ann.xPct ?? 0.5) > 0.5 ? rx + 10 : rx + rw - loupeSize - 10;
-    const ly = ry + rh - loupeSize - 10;
+    const lx = (ann.xPct ?? 0.5) > 0.5 ? rx + 8 : rx + rw - loupeSize - 8;
+    const ly = ry + rh - loupeSize - 8;
 
-    // Source circle
-    ctx.strokeStyle = '#facc15';
+    ctx.strokeStyle = '#00b0f0';
     ctx.lineWidth = 2.5;
     ctx.beginPath();
     ctx.arc(cx, cy, rSrcPct * Math.min(drawW, drawH), 0, Math.PI * 2);
     ctx.stroke();
 
-    // Leader line
-    ctx.beginPath();
-    ctx.moveTo(cx, cy);
-    ctx.lineTo(lx + loupeSize / 2, ly + loupeSize / 2);
-    ctx.stroke();
+    drawArrowLine(ctx, lx + loupeSize / 2, ly + loupeSize / 2, cx, cy, '#ed7d31', 2);
 
-    // Magnified inset square
     ctx.save();
-    drawRoundedRect(ctx, lx, ly, loupeSize, loupeSize, 8);
+    ctx.beginPath();
+    ctx.rect(lx, ly, loupeSize, loupeSize);
     ctx.fillStyle = '#000';
     ctx.fill();
     ctx.clip();
@@ -112,188 +136,281 @@ export function renderSubMediaIntoRect(ctx, img, sub, rect, showBadge = true) {
       ctx.drawImage(img, sx, sy, sw, sh, lx, ly, loupeSize, loupeSize);
     }
     ctx.restore();
-    drawRoundedRect(ctx, lx, ly, loupeSize, loupeSize, 8);
-    ctx.strokeStyle = '#facc15';
-    ctx.lineWidth = 3;
-    ctx.stroke();
+    ctx.strokeStyle = '#00b0f0';
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(lx, ly, loupeSize, loupeSize);
   }
 
-  // 2. Region Boxes (Location callouts: CN1, EC1...)
+  // 2. Region Boxes (Cyan #00B0F0 frame + Orange #ED7D31 pointer arrow + optional Location tag, matching P.1.1!)
   for (const ann of anns.filter((a) => a.type === 'REGION_BOX')) {
     const bx = drawX + (ann.xPct ?? 0.2) * drawW;
     const by = drawY + (ann.yPct ?? 0.2) * drawH;
     const bw = Math.max(14, (ann.wPct ?? 0.15) * drawW);
     const bh = Math.max(14, (ann.hPct ?? 0.15) * drawH);
 
-    ctx.strokeStyle = '#ef4444';
-    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#00b0f0';
+    ctx.lineWidth = 3.2;
     ctx.strokeRect(bx, by, bw, bh);
 
-    if (ann.label) {
-      ctx.font = 'bold 13px sans-serif';
-      const tw = ctx.measureText(ann.label).width + 12;
-      const th = 20;
-      const tagX = Math.min(rx + rw - tw - 2, Math.max(rx + 2, bx));
-      const tagY = by - th - 2 >= ry + 2 ? by - th - 2 : by + bh + 2;
+    // Sleek orange pointer arrow approaching from bottom-left (or bottom-right if near left edge)
+    const arrowStartX = bx > rx + 48 ? bx - 36 : bx + bw + 36;
+    const arrowStartY = Math.min(ry + rh - 8, by + bh + 26);
+    const arrowEndX = bx > rx + 48 ? bx - 2 : bx + bw + 2;
+    const arrowEndY = by + bh - 2;
+    drawArrowLine(ctx, arrowStartX, arrowStartY, arrowEndX, arrowEndY, '#ed7d31', 2.2);
 
-      ctx.fillStyle = '#dc2626';
-      drawRoundedRect(ctx, tagX, tagY, tw, th, 4);
-      ctx.fill();
-      ctx.fillStyle = '#ffffff';
-      ctx.textAlign = 'left';
+    if (ann.label) {
+      ctx.font = 'bold 12.5px "Times New Roman", Times, serif';
+      const tw = ctx.measureText(ann.label).width + 12;
+      const th = 19;
+      const tagX = Math.min(rx + rw - tw - 2, Math.max(rx + 2, bx));
+      const tagY = by - th - 2 >= ry + 24 ? by - th - 2 : Math.min(ry + rh - th - 2, by + bh + 3);
+      ctx.fillStyle = '#ffc000';
+      ctx.fillRect(tagX, tagY, tw, th);
+      ctx.strokeStyle = '#1e293b';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(tagX, tagY, tw, th);
+      ctx.fillStyle = '#000000';
+      ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(ann.label, tagX + 6, tagY + th / 2);
+      ctx.fillText(ann.label, tagX + tw / 2, tagY + th / 2 + 0.5);
     }
   }
 
-  // 3. Sequence Pins ① -> ② -> ③
+  // 3. Sequence Pins (Golden-yellow ovals #FFC000 with Black Bold numerals 1, 2, 3... matching P.1.2!)
   const seqPins = anns
     .filter((a) => a.type === 'SEQ_PIN')
     .sort((a, b) => (a.num || 0) - (b.num || 0));
-
-  if (seqPins.length > 1) {
-    ctx.save();
-    ctx.strokeStyle = '#facc15';
-    ctx.lineWidth = 2.5;
-    ctx.setLineDash([6, 4]);
-    ctx.beginPath();
-    seqPins.forEach((p, idx) => {
-      const px = drawX + p.xPct * drawW;
-      const py = drawY + p.yPct * drawH;
-      if (idx === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    });
-    ctx.stroke();
-    ctx.restore();
-  }
 
   for (const p of seqPins) {
     const px = drawX + p.xPct * drawW;
     const py = drawY + p.yPct * drawH;
     ctx.beginPath();
-    ctx.arc(px, py, 13, 0, Math.PI * 2);
-    ctx.fillStyle = '#ef4444';
+    ctx.ellipse(px, py, 14, 11.5, 0, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffc000';
     ctx.fill();
-    ctx.lineWidth = 2.5;
-    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.2;
+    ctx.strokeStyle = '#78350f';
     ctx.stroke();
 
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 13px sans-serif';
+    ctx.fillStyle = '#000000';
+    ctx.font = 'bold 13px "Times New Roman", Times, serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(String(p.num || 1), px, py + 0.5);
   }
 
-  // 4. OK / NG Stamps
+  // 4. Extra inline OK/NG stamps if placed inside photo
   for (const stmp of anns.filter((a) => a.type === 'OK_NG')) {
     const isOk = stmp.status !== 'NG';
     const sx = drawX + (stmp.xPct ?? 0.85) * drawW;
     const sy = drawY + (stmp.yPct ?? 0.14) * drawH;
-    const w = 44;
-    const h = 24;
-    drawRoundedRect(ctx, sx - w / 2, sy - h / 2, w, h, 5);
-    ctx.fillStyle = isOk ? '#16a34a' : '#dc2626';
-    ctx.fill();
-    ctx.strokeStyle = '#ffffff';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 13px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(isOk ? 'OK' : 'NG', sx, sy + 0.5);
+    drawCornerTag(ctx, isOk ? 'OK' : 'NG', sx - 21, sy - 11, 42, 22, isOk ? '#00b050' : '#ff0000');
   }
 
-  // 5. Top-left P.X.Y / Step Badge
-  if (showBadge && sub.badge) {
-    ctx.font = 'bold 13px sans-serif';
-    const bText = sub.badge;
-    const bw = ctx.measureText(bText).width + 16;
-    const bh = 23;
-    drawRoundedRect(ctx, rx + 7, ry + 7, bw, bh, 5);
-    ctx.fillStyle = bText.startsWith('P.') ? '#1d4ed8' : '#0f172a';
-    ctx.fill();
-    ctx.strokeStyle = '#93c5fd';
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-    ctx.fillStyle = '#ffffff';
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(bText, rx + 15, ry + 7 + bh / 2);
+  // 5. Flush Corner Badges ("STEP 1" Top-Left in Orange, "P.1.1" / "OK" / "NG" Top-Right)
+  if (showBadges) {
+    const tagH = 23;
+    if (sub.topLeftBadge) {
+      ctx.font = 'bold 13px "Times New Roman", Times, serif';
+      const wLeft = Math.max(58, ctx.measureText(sub.topLeftBadge).width + 16);
+      drawCornerTag(ctx, sub.topLeftBadge, rx, ry, wLeft, tagH, '#f4a261');
+    }
+    if (sub.topRightBadge) {
+      ctx.font = 'bold 13px "Times New Roman", Times, serif';
+      const txtR = sub.topRightBadge;
+      const wRight = Math.max(42, ctx.measureText(txtR).width + 16);
+      const bgR =
+        txtR === 'OK'
+          ? '#00b050'
+          : txtR === 'NG'
+          ? '#ff0000'
+          : '#00b0f0';
+      drawCornerTag(ctx, txtR, rx + rw - wRight, ry, wRight, tagH, bgR);
+    }
   }
 
   ctx.restore();
 
-  // Crisp outer border
-  drawRoundedRect(ctx, rx, ry, rw, rh, 6);
-  ctx.strokeStyle = '#cbd5e1';
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
+  // Sharp outer engineering border
+  ctx.strokeStyle = '#1e293b';
+  ctx.lineWidth = 1.2;
+  ctx.strokeRect(rx, ry, rw, rh);
 }
 
 /**
- * Bake an entire Step's media zone (including P.X.1 + P.X.2 multi-photo grid) into a PNG Uint8Array.
+ * Bake a single SubMedia image (with its corner STEP X / P.X.Y / OK / NG tags & callouts) into PNG bytes.
  */
-export async function bakeStepCompositePngBytes(step, widthPx = 760, heightPx = 460) {
+export async function bakeSingleSubMediaPngBytes(sub, widthPx = 560, heightPx = 380) {
   const canvas = document.createElement('canvas');
   canvas.width = widthPx;
   canvas.height = heightPx;
   const ctx = canvas.getContext('2d');
-
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, widthPx, heightPx);
+  const img = await loadImageElement(sub.imageDataUrl);
+  renderSubMediaIntoRect(ctx, img, sub, { x: 0, y: 0, w: widthPx, h: heightPx }, true);
+  const blob = await new Promise((res) => canvas.toBlob(res, 'image/png'));
+  return new Uint8Array(await blob.arrayBuffer());
+}
 
-  const subs = step.subItems || [];
-  const imgs = await Promise.all(subs.map((s) => loadImageElement(s.imageDataUrl)));
-  const arr = chooseSubMediaArrangement(subs);
-  const gap = 8;
-  const pad = 4;
-  const innerW = widthPx - pad * 2;
-  const innerH = heightPx - pad * 2;
+/**
+ * Draw Header Left Compliance Strip (Brand Logo/Text + ESD Triangle + RoHS Green Leaf) onto a canvas.
+ */
+export async function drawHeaderLeftBrandAndCompliance(canvas, meta = {}) {
+  const ctx = canvas.getContext('2d');
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
 
-  if (subs.length === 1) {
-    renderSubMediaIntoRect(ctx, imgs[0], subs[0], { x: pad, y: pad, w: innerW, h: innerH }, true);
-  } else if (subs.length === 2 && arr.mode === 'PAIR_H') {
-    const wHalf = (innerW - gap) / 2;
-    renderSubMediaIntoRect(ctx, imgs[0], subs[0], { x: pad, y: pad, w: wHalf, h: innerH }, true);
-    renderSubMediaIntoRect(ctx, imgs[1], subs[1], { x: pad + wHalf + gap, y: pad, w: wHalf, h: innerH }, true);
-  } else if (subs.length === 2 && arr.mode === 'PAIR_V') {
-    const hHalf = (innerH - gap) / 2;
-    renderSubMediaIntoRect(ctx, imgs[0], subs[0], { x: pad, y: pad, w: innerW, h: hHalf }, true);
-    renderSubMediaIntoRect(ctx, imgs[1], subs[1], { x: pad, y: pad + hHalf + gap, w: innerW, h: hHalf }, true);
-  } else if (subs.length === 3) {
-    const wLeft = innerW * 0.54 - gap / 2;
-    const wRight = innerW - wLeft - gap;
-    const hHalf = (innerH - gap) / 2;
-    renderSubMediaIntoRect(ctx, imgs[0], subs[0], { x: pad, y: pad, w: wLeft, h: innerH }, true);
-    renderSubMediaIntoRect(ctx, imgs[1], subs[1], { x: pad + wLeft + gap, y: pad, w: wRight, h: hHalf }, true);
-    renderSubMediaIntoRect(
-      ctx,
-      imgs[2],
-      subs[2],
-      { x: pad + wLeft + gap, y: pad + hHalf + gap, w: wRight, h: hHalf },
-      true
-    );
-  } else {
-    const cols = 2;
-    const rows = Math.max(1, Math.ceil(subs.length / cols));
-    const cw = (innerW - gap * (cols - 1)) / cols;
-    const ch = (innerH - gap * (rows - 1)) / rows;
-    subs.forEach((sub, idx) => {
-      const r = Math.floor(idx / cols);
-      const c = idx % cols;
-      renderSubMediaIntoRect(
-        ctx,
-        imgs[idx],
-        sub,
-        { x: pad + c * (cw + gap), y: pad + r * (ch + gap), w: cw, h: ch },
-        true
-      );
-    });
+  let curX = 10;
+
+  // 1. Custom uploaded logo OR crisp company wordmark
+  if (meta.brandLogoDataUrl) {
+    const logoImg = await loadImageElement(meta.brandLogoDataUrl);
+    if (logoImg && logoImg.naturalWidth > 0) {
+      const maxH = h - 10;
+      const maxW = w * 0.52;
+      const ratio = Math.min(maxW / logoImg.naturalWidth, maxH / logoImg.naturalHeight);
+      const lw = logoImg.naturalWidth * ratio;
+      const lh = logoImg.naturalHeight * ratio;
+      ctx.drawImage(logoImg, curX, (h - lh) / 2, lw, lh);
+      curX += lw + 14;
+    }
+  } else if (meta.brandText) {
+    ctx.fillStyle = '#0077b6';
+    ctx.font = 'bold 26px "Arial Black", Arial, sans-serif';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.fillText(meta.brandText, curX, h / 2 + 1);
+    curX += ctx.measureText(meta.brandText).width + 16;
   }
 
+  // 2. ESD Reaching-Hand Yellow Warning Triangle
+  if (meta.complianceIcons?.esd !== false) {
+    const triSize = 32;
+    const cy = h / 2;
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(curX + triSize / 2, cy - triSize / 2 + 1);
+    ctx.lineTo(curX + triSize, cy + triSize / 2 - 1);
+    ctx.lineTo(curX, cy + triSize / 2 - 1);
+    ctx.closePath();
+    ctx.fillStyle = '#facc15';
+    ctx.fill();
+    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = '#111827';
+    ctx.stroke();
+
+    // Slash + ESD symbol inside triangle
+    ctx.strokeStyle = '#111827';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(curX + 9, cy + 8);
+    ctx.lineTo(curX + 23, cy - 3);
+    ctx.stroke();
+    ctx.fillStyle = '#111827';
+    ctx.font = 'bold 7.5px Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('ESD', curX + triSize / 2, cy + 11);
+    ctx.restore();
+    curX += triSize + 14;
+  }
+
+  // 3. RoHS Green Oval Leaf Emblem
+  if (meta.complianceIcons?.rohs !== false) {
+    const cy = h / 2;
+    ctx.save();
+    ctx.beginPath();
+    ctx.ellipse(curX + 22, cy, 22, 13, 0, 0, Math.PI * 2);
+    ctx.fillStyle = '#15803d';
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 10.5px Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('RoHS', curX + 22, cy + 0.5);
+    ctx.restore();
+  }
+}
+
+/**
+ * Draw Header Right PPE Safety Pictograms (Mask, ESD Wrist Strap, Gloves, Goggles) onto a canvas.
+ */
+export function drawHeaderRightPpeIcons(canvas, meta = {}) {
+  const ctx = canvas.getContext('2d');
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+
+  const ppe = meta.ppeIcons || { mask: true, wristStrap: true, gloves: true, goggles: false };
+  const active = [];
+  if (ppe.mask) active.push('MASK');
+  if (ppe.goggles) active.push('GOGGLES');
+  if (ppe.wristStrap) active.push('WRIST');
+  if (ppe.gloves) active.push('GLOVES');
+
+  const spacing = 46;
+  let curX = w - active.length * spacing - 6;
+  const cy = h / 2;
+
+  for (const kind of active) {
+    const cx = curX + 20;
+    ctx.save();
+    ctx.strokeStyle = '#111827';
+    ctx.fillStyle = '#111827';
+    ctx.lineWidth = 2;
+
+    // Outer circular safety ring
+    ctx.beginPath();
+    ctx.arc(cx, cy, 17, 0, Math.PI * 2);
+    ctx.stroke();
+
+    if (kind === 'MASK') {
+      // Face + respirator mask pictogram
+      ctx.beginPath();
+      ctx.arc(cx, cy - 4, 5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillRect(cx - 7, cy + 1, 14, 8);
+      ctx.beginPath();
+      ctx.moveTo(cx - 11, cy + 2);
+      ctx.lineTo(cx + 11, cy + 2);
+      ctx.stroke();
+    } else if (kind === 'GOGGLES') {
+      // Safety glasses
+      ctx.strokeRect(cx - 10, cy - 4, 8, 7);
+      ctx.strokeRect(cx + 2, cy - 4, 8, 7);
+      ctx.beginPath();
+      ctx.moveTo(cx - 2, cy - 1);
+      ctx.lineTo(cx + 2, cy - 1);
+      ctx.stroke();
+    } else if (kind === 'WRIST') {
+      // ESD grounded wrist strap + coil cord
+      ctx.strokeRect(cx - 9, cy - 7, 13, 7);
+      ctx.beginPath();
+      ctx.moveTo(cx - 3, cy);
+      ctx.lineTo(cx + 1, cy + 4);
+      ctx.lineTo(cx - 4, cy + 7);
+      ctx.lineTo(cx + 3, cy + 11);
+      ctx.stroke();
+    } else if (kind === 'GLOVES') {
+      // Protective work glove silhouette
+      ctx.beginPath();
+      ctx.roundRect(cx - 6, cy - 2, 12, 11, 3);
+      ctx.stroke();
+      for (let f = -4; f <= 4; f += 2.7) {
+        ctx.beginPath();
+        ctx.moveTo(cx + f, cy - 2);
+        ctx.lineTo(cx + f, cy - 9);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+    curX += spacing;
+  }
+}
+
+export async function bakeCanvasToPngBytes(canvas) {
   const blob = await new Promise((res) => canvas.toBlob(res, 'image/png'));
-  const ab = await blob.arrayBuffer();
-  return new Uint8Array(ab);
+  return new Uint8Array(await blob.arrayBuffer());
 }

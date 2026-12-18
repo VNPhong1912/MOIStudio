@@ -160,7 +160,7 @@ export function compileSubMediaClause(sub, lang = 'vi', libOrProject = null) {
 }
 
 function fuseSubClausesForLang(step, lang = 'vi', libOrProject = null) {
-  const subs = step.subItems || [];
+  const subs = (step.subItems || []).filter((s) => s.role !== 'OK_SAMPLE' && s.role !== 'NG_SAMPLE');
   if (subs.length === 0) return '';
 
   if (subs.length === 1) {

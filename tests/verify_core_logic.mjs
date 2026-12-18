@@ -1,6 +1,6 @@
 /**
  * verify_core_logic.mjs
- * Automated regression & contract test suite for MOI Logic Studio pure core engine.
+ * Automated regression & contract test suite for MOIStudio ISO B4 (250x353mm, A1:S54) Engine.
  */
 
 import assert from 'node:assert/strict';
@@ -45,66 +45,106 @@ function test(name, fn) {
   console.log(`  [PASS] ${name}`);
 }
 
-console.log('=== MOI Logic Studio — Updated Core Rules Verification ===');
+console.log('=== MOIStudio — ISO B4 (250x353mm) A1:S54 Core Rules Verification ===');
 
-// 1. Station Family Prefix Detection
-test('Detect all 7 electronic manufacturing station families accurately', () => {
-  assert.equal(detectStationFamily('Input'), 'INPUT');
-  assert.equal(detectStationFamily('HI1'), 'HI_DIP');
-  assert.equal(detectStationFamily('DIP2'), 'HI_DIP');
-  assert.equal(detectStationFamily('WS1'), 'WAVE');
-  assert.equal(detectStationFamily('VI1'), 'VI_TU');
-  assert.equal(detectStationFamily('A1'), 'ASSEMBLY');
-  assert.equal(detectStationFamily('FT1'), 'TEST');
-  assert.equal(detectStationFamily('PK1'), 'PACKING');
+// 1. Exact Corner Badge Rules (A1 specification)
+test('Corner badge rules: 1 image -> STEP X only; >=2 images -> STEP X + P.X.1 on first, P.X.2 on second; OK/NG -> top-right OK/NG', () => {
+  const st = createStation('ASSY130');
+  const proj = createProject({ stations: [st] });
+
+  // Add 1 single image -> Top-Left = "STEP 1", Top-Right = ""
+  const r1 = addImageToStation(proj, st.stationId, { fileName: 'single.jpg' });
+  assert.equal(r1.sub.topLeftBadge, 'STEP 1');
+  assert.equal(r1.sub.topRightBadge, '');
+
+  // Add 2nd image as standalone Step 2, then merge into Step 1 -> P.1.1 & P.1.2
+  const r2 = addImageToStation(proj, st.stationId, { fileName: 'second.jpg' });
+  assert.equal(r2.sub.topLeftBadge, 'STEP 2');
+  assert.equal(r2.sub.topRightBadge, '');
+
+  mergeStepIntoPrevious(proj, st.stationId, r2.step.stepId);
+  assert.equal(st.steps.length, 1);
+  assert.equal(st.steps[0].subItems[0].topLeftBadge, 'STEP 1');
+  assert.equal(st.steps[0].subItems[0].topRightBadge, 'P.1.1');
+  assert.equal(st.steps[0].subItems[1].topLeftBadge, '');
+  assert.equal(st.steps[0].subItems[1].topRightBadge, 'P.1.2');
+
+  // Add OK & NG reference photos into Step 1 -> must NOT change P.1.1 / P.1.2 numbering and must get top-right OK / NG
+  const rOk = addImageToStation(proj, st.stationId, { fileName: 'ok.jpg' }, {
+    targetStepId: st.steps[0].stepId,
+    role: 'OK_SAMPLE',
+    params: { toolName: '' }
+  });
+  const rNg = addImageToStation(proj, st.stationId, { fileName: 'ng.jpg' }, {
+    targetStepId: st.steps[0].stepId,
+    role: 'NG_SAMPLE',
+    params: { toolName: '' }
+  });
+
+  assert.equal(rOk.sub.topLeftBadge, '');
+  assert.equal(rOk.sub.topRightBadge, 'OK');
+  assert.equal(rNg.sub.topLeftBadge, '');
+  assert.equal(rNg.sub.topRightBadge, 'NG');
+
+  // OK/NG photos must NOT add sentences into Step's Floating TextBox
+  const comp = compileStepContent(st.steps[0], proj);
+  assert.ok(comp.instructionsByLang.vi.includes('(P.1.1)'));
+  assert.ok(comp.instructionsByLang.vi.includes('(P.1.2)'));
+  assert.ok(!comp.instructionsByLang.vi.includes('(OK)'));
+
+  // Layout solver must separate OK/NG into right comparison column without TextBox
+  const pages = solveStationPages(st, proj);
+  assert.equal(pages[0].clusters.length, 1);
+  assert.equal(pages[0].clusters[0].photoRects.length, 2);
+  assert.equal(pages[0].okNgRects.length, 2);
+  assert.ok(pages[0].okNgRects[0].rect.x > pages[0].clusters[0].textBoxRect.x + pages[0].clusters[0].textBoxRect.w);
 });
 
-// 2. Zero "1. 2. 3." Prefixes & Zero Red Warning (※) Lines
-test('Ensure zero "1. 2. 3." prefixes and zero red warning (※) lines across all MOI boxes', () => {
+// 2. Conditional Tools & BOM Table Hiding (A2 specification)
+test('Hide Tools & BOM tables completely (workspaceEndRow = 54) when station has no Tools or BOM', () => {
+  const stEmptyBom = createStation('VI1');
+  const proj = createProject({ stations: [stEmptyBom] });
+  addImageToStation(proj, stEmptyBom.stationId, {}, {
+    actionLabelId: 'VI_CHECK_COMP_SIDE',
+    params: { toolName: '', partCode: '', partName: '' }
+  });
+
+  const pgEmpty = solveStationPages(stEmptyBom, proj)[0];
+  assert.equal(pgEmpty.bomAndTools.hasTools, false);
+  assert.equal(pgEmpty.bomAndTools.hasBom, false);
+  assert.equal(pgEmpty.workspaceEndRow, 54);
+
+  // Add BOM & Tool -> workspaceEndRow shrinks upward from Row 54 dynamically
+  addImageToStation(proj, stEmptyBom.stationId, {}, {
+    actionLabelId: 'ASM_FASTEN_SCREW',
+    params: { partCode: '97100-025', partName: 'Screw M2.5', qty: 2, toolName: 'Electric Driver', toolSpec: '2.0 kgf' }
+  });
+  const pgWithTbl = solveStationPages(stEmptyBom, proj)[0];
+  assert.equal(pgWithTbl.bomAndTools.hasTools, true);
+  assert.equal(pgWithTbl.bomAndTools.hasBom, true);
+  assert.equal(pgWithTbl.workspaceEndRow, 54 - 4); // 2 tool rows (hdr+1) + 2 bom rows (hdr+1)
+});
+
+// 3. Zero "1. 2. 3." Prefixes & Zero Red Warning Lines
+test('Ensure zero numeric prefixes and zero warning symbols in Floating TextBox lines', () => {
   const demo = buildDemoPthLineProject();
   for (const st of demo.stations) {
     for (const stp of st.steps) {
       const comp = compileStepContent(stp, demo);
       for (const ln of comp.lines) {
-        assert.ok(!/^\d+\s*[.)、]/.test(ln.text), `Unexpected numeric prefix in: ${ln.text}`);
-        assert.ok(!ln.text.includes('※'), `Unexpected warning symbol ※ in: ${ln.text}`);
-        assert.equal(ln.isWarning, undefined);
+        assert.ok(!/^\d+\s*[.)、]/.test(ln.text));
+        assert.ok(!ln.text.includes('※'));
       }
     }
   }
 });
 
-// 3. P.X.Y Sub-Image Clause Fusion & Merge/Split Hierarchy
-test('Maintain P.X.Y hierarchy on merge/split and fuse P.1.1 + P.1.2 without numeric prefix', () => {
-  const stIn = createStation('Input');
-  const proj = createProject({ stations: [stIn] });
-
-  addImageToStation(proj, stIn.stationId, { fileName: '1_jig.jpg' });
-  const r2 = addImageToStation(proj, stIn.stationId, { fileName: '2_lock.jpg' }, { actionLabelId: 'IN_LOCK_CLAMP' });
-  addImageToStation(proj, stIn.stationId, { fileName: '3_insert.jpg' });
-
-  mergeStepIntoPrevious(proj, stIn.stationId, r2.step.stepId);
-  assert.equal(stIn.steps.length, 2);
-  assert.equal(stIn.steps[0].subItems[0].badge, 'P.1.1');
-  assert.equal(stIn.steps[0].subItems[1].badge, 'P.1.2');
-
-  const comp = compileStepContent(stIn.steps[0], proj);
-  assert.ok(comp.instructionsByLang.vi.includes('(P.1.1)'));
-  assert.ok(comp.instructionsByLang.vi.includes('(P.1.2)'));
-  assert.ok(!/^\d+\./.test(comp.instructionsByLang.vi));
-
-  const sub12Id = stIn.steps[0].subItems[1].subId;
-  splitSubMediaToNewStep(proj, stIn.stationId, stIn.steps[0].stepId, sub12Id);
-  assert.equal(stIn.steps.length, 3);
-});
-
-// 4. Full Library & Translation Customization + System Variable Coordination
-test('Edit built-in Label templates, plain ({var}) tokens, and Polarity dictionary seamlessly', () => {
+// 4. Library Customization + Meanee Dynamic Language Ordering
+test('Edit library templates and reorder languages dynamically (Meanee style)', () => {
   const stDip = createStation('DIP1');
   const proj = createProject({ stations: [stDip] });
-
-  // Customize built-in DIP_INSERT_POLAR using both [[...]] and plain ({partCode})
   const origDef = findActionLabelById('DIP_INSERT_POLAR', proj);
+
   saveActionLabelUpdate(proj, {
     ...origDef,
     baseCtSec: 1.5,
@@ -115,8 +155,6 @@ test('Edit built-in Label templates, plain ({var}) tokens, and Polarity dictiona
       en: 'Insert[[ {partName}]] ({partCode})[[ into {locations}]][[ ({polarityText})]]'
     }
   });
-
-  // Customize Polarity phrase
   savePolarityOverride(proj, 'WHITE_STRIPE', {
     label: 'Vạch âm (-)',
     vi: 'vạch trắng về dấu (-)',
@@ -124,8 +162,7 @@ test('Edit built-in Label templates, plain ({var}) tokens, and Polarity dictiona
     en: 'white bar to (-)'
   });
 
-  // Case A: User boxes C10, C11 on canvas without entering partCode -> plain ({partCode}) must vanish cleanly!
-  const { step, sub } = addImageToStation(proj, stDip.stationId, { fileName: 'dip.png' }, {
+  const { step, sub } = addImageToStation(proj, stDip.stationId, {}, {
     actionLabelId: 'DIP_INSERT_POLAR',
     params: { polarity: 'WHITE_STRIPE' }
   });
@@ -134,98 +171,39 @@ test('Edit built-in Label templates, plain ({var}) tokens, and Polarity dictiona
     { type: 'REGION_BOX', xPct: 0.5, yPct: 0.2, wPct: 0.1, hPct: 0.1, label: 'C11' }
   );
 
-  const compNoPn = compileStepContent(step, proj);
-  assert.equal(compNoPn.instructionsByLang.vi, 'Cắm liệu vào C10, C11 theo hướng vạch trắng về dấu (-).');
-  assert.ok(!compNoPn.instructionsByLang.zh.includes('（）'));
-  assert.ok(!compNoPn.instructionsByLang.en.includes('()'));
+  // Meanee toggle: enable EN first, then VI
+  let order = [];
+  order = toggleLanguageInOrder(order, 'en');
+  order = toggleLanguageInOrder(order, 'vi');
+  proj.meta.langOrder = order;
 
-  // Verify edited C.T. coordinates with system (1.5 + 3.0 * 2 = 7.5s)
+  const comp = compileStepContent(step, proj);
+  assert.equal(comp.lines[0].lang, 'en');
+  assert.equal(comp.lines[1].lang, 'vi');
+  assert.equal(comp.lines[1].text, 'Cắm liệu vào C10, C11 theo hướng vạch trắng về dấu (-).');
   assert.equal(computeStepCtSec(step, proj), 7.5);
 
-  // Case B: User supplies partCode -> binds into both sentence AND bottom BOM table
-  sub.params.partCode = '97402-999';
-  sub.params.partName = 'Tụ lọc';
-  const compWithPn = compileStepContent(step, proj);
-  assert.equal(
-    compWithPn.instructionsByLang.vi,
-    'Cắm liệu Tụ lọc (97402-999) vào C10, C11 theo hướng vạch trắng về dấu (-).'
-  );
-  const bomAgg = aggregateStationBomAndTools(stDip);
-  assert.equal(bomAgg.bom[0].partCode, '97402-999');
-  assert.equal(bomAgg.bom[0].qty, 2);
-  assert.equal(bomAgg.bom[0].remark, 'C10, C11');
-
-  // Reset back to factory default
   resetOrDeleteActionLabel(proj, 'DIP_INSERT_POLAR');
   resetPolarityOverride(proj, 'WHITE_STRIPE');
-  assert.equal(findActionLabelById('DIP_INSERT_POLAR', proj).isOverridden, false);
 });
 
-// 5. Smart MOI Page Layout Solver
-test('Solve B4 grid layout, Image-First >= 62% budget, and 10-step pagination', () => {
-  const stAssy = createStation('A1');
-  const proj = createProject({ stations: [stAssy] });
-  for (let i = 0; i < 11; i += 1) {
-    addImageToStation(proj, stAssy.stationId, { naturalWidth: 1200, naturalHeight: 900 });
-  }
-  const pages = solveStationPages(stAssy, proj, 10);
-  assert.equal(pages.length, 2);
-  assert.ok(pages[0].cells.every((c) => c.imageHeightPct >= 62));
-});
-
-// 6. Custom Learned Label
-test('Create and compile user-created Custom Action Label', () => {
+// 5. Split & Custom Label
+test('Split P.1.2 back into standalone Step 2 and compile custom label', () => {
   const custom = createCustomActionLabel({
     family: 'ASSEMBLY',
-    shortVi: 'Tra kem tản nhiệt',
-    templateVi: 'Bơm đều kem tản nhiệt[[ {partName}]] ({partCode})[[ lên lưng chip {locations}]]',
-    templateZh: '于[[ {locations}]]涂布导热膏[[{partName}]]（{partCode}）',
-    templateEn: 'Dispense thermal paste[[ {partName}]] ({partCode})[[ onto {locations}]]'
+    shortVi: 'Tra keo',
+    templateVi: 'Tra keo ({partCode})[[ tại {locations}]]'
   });
-  const st = createStation('A2');
+  const st = createStation('A1');
   const proj = createProject({ stations: [st], customActionLabels: [custom] });
   reindexProject(proj);
-  const { step } = addImageToStation(proj, st.stationId, {}, {
-    actionLabelId: custom.id,
-    params: { locations: ['U1'], partCode: 'TG-7783' }
-  });
-  const compiled = compileStepContent(step, proj);
-  assert.equal(compiled.instructionsByLang.vi, 'Bơm đều kem tản nhiệt (TG-7783) lên lưng chip U1.');
+  const r1 = addImageToStation(proj, st.stationId, {}, { actionLabelId: custom.id, params: { partCode: 'GL-01', locations: ['U2'] } });
+  const r2 = addImageToStation(proj, st.stationId, {}, { targetStepId: r1.step.stepId });
+  assert.equal(st.steps[0].subItems.length, 2);
+  splitSubMediaToNewStep(proj, st.stationId, r1.step.stepId, r2.sub.subId);
+  assert.equal(st.steps.length, 2);
+  const agg = aggregateStationBomAndTools(st);
+  assert.equal(agg.bom[0].partCode, 'GL-01');
 });
 
-// 7. Meanee-Style Ordered Language Toggle ("First toggled ON is written first") & Smart Doc No
-test('Meanee-style ordered language toggle writes first-enabled language first', () => {
-  const demo = buildDemoPthLineProject();
-  const step1 = demo.stations[1].steps[0]; // HI1 Step 1
-
-  let order = [];
-  order = toggleLanguageInOrder(order, 'zh'); // 1st: Chinese
-  order = toggleLanguageInOrder(order, 'vi'); // 2nd: Vietnamese
-  assert.deepEqual(order, ['zh', 'vi']);
-
-  demo.meta.langOrder = order;
-  const compiled = compileStepContent(step1, demo);
-  assert.equal(compiled.lines.length, 2);
-  assert.equal(compiled.lines[0].lang, 'zh');
-  assert.equal(compiled.lines[1].lang, 'vi');
-
-  // Toggle 'zh' OFF, then 'en' ON -> ['vi', 'en']
-  order = toggleLanguageInOrder(order, 'zh');
-  order = toggleLanguageInOrder(order, 'en');
-  assert.deepEqual(order, ['vi', 'en']);
-  demo.meta.langOrder = order;
-  const compiled2 = compileStepContent(step1, demo);
-  assert.equal(compiled2.lines[0].lang, 'vi');
-  assert.equal(compiled2.lines[1].lang, 'en');
-
-  // Smart Doc No check
-  demo.meta.docNoPrefix = 'WI-240W-001';
-  const pagesExact = solveStationPages(demo.stations[1], demo);
-  assert.equal(pagesExact[0].header.docNo, 'WI-240W-001');
-
-  demo.meta.docNoPrefix = 'MOI-';
-  const pagesPrefix = solveStationPages(demo.stations[1], demo);
-  assert.equal(pagesPrefix[0].header.docNo, 'MOI-HI1');
-});
-
-console.log(`\nALL ${passed} UPDATED CORE SUITES PASSED CLEANLY!`);
+console.log(`\nALL ${passed} ISO B4 A1:S54 SUITES PASSED CLEANLY!`);

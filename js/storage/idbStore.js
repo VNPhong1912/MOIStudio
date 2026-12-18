@@ -230,7 +230,43 @@ export function buildDemoPthLineProject() {
     }
   );
 
-  stInput.steps.push(createStep([subIn11, subIn12]), createStep([subIn2]));
+  // Add OK & NG comparison reference photos onto Station 1 Step 1 so the first screen showcases
+  // the exact `Mẫu MOI mới` layout (STEP 1 + P.1.1 + P.1.2 + Floating TextBox on left, OK / NG stacked on right!)
+  const subInOk = createSubMedia(
+    'IN_PLACE_CARRIER',
+    {
+      imageDataUrl: makeTechDiagramDataUrl({
+        title: 'STANDARD SEATING (OK)',
+        subtitle: 'Bản mạch nằm phẳng sát đáy khuôn, dây gọn',
+        boardColor: '#0f5132',
+        pads: [{ x: 400, y: 270, r: 22, name: 'FLAT-OK' }]
+      }),
+      naturalWidth: 800,
+      naturalHeight: 600
+    },
+    [],
+    { role: 'OK_SAMPLE', params: { toolName: '' } }
+  );
+
+  const subInNg = createSubMedia(
+    'IN_PLACE_CARRIER',
+    {
+      imageDataUrl: makeTechDiagramDataUrl({
+        title: 'TILTED / UNLOCKED (NG)',
+        subtitle: 'Lỗi kênh mạch hoặc quên gạt khóa chốt',
+        boardColor: '#7f1d1d',
+        pads: [{ x: 400, y: 270, r: 22, name: 'LIFT-NG' }]
+      }),
+      naturalWidth: 800,
+      naturalHeight: 600
+    },
+    [],
+    { role: 'NG_SAMPLE', params: { toolName: '' } }
+  );
+
+  // Clear default tool on Input demo so user also sees clean full workspace vs BOM table
+  subIn11.params.toolName = '';
+  stInput.steps.push(createStep([subIn11, subIn12, subInOk, subInNg]));
 
   // Station 2: HI1 (DIP1)
   const stHi1 = createStation('HI1', {

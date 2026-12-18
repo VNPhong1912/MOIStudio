@@ -1,17 +1,29 @@
 /**
  * xlsxExporter.js
- * Zero-dependency Pure Browser OpenXML (.xlsx) Workbook Exporter:
- * - Exports every Station as a B4 Landscape MOI sheet with:
- *   1. Standard 12-field Factory MOI Header (Model, FG P/N, DocNo, Station, HC, C.T., UPH, Ver, Date...)
- *   2. Grid of baked high-res Step composite PNG drawings (P.X.1 + P.X.2 + annotations) anchored in cells
- *   3. Trilingual Step instruction cells with rich-text Red Bold (※) warnings
- *   4. Bottom-up 2-items/row single-line Tools & BOM table (golden-amber header)
- * - Plus a first summary tab "Line_Balance" containing full Process Flow, Bottleneck, UPH & LOB%.
+ * Zero-dependency OpenXML (.xlsx) Exporter engineered specifically for `Mẫu MOI mới`:
+ * - Exact A1:S55 sheet frame on ISO B4 Landscape (250 x 353 mm, paperSize="42")
+ * - Times New Roman 11pt Black (#000000) across Header, Floating TextBoxes, Tools/BOM, and Sign-off
+ * - Header Banner A1:S2 with baked Company Logo + ESD/RoHS (A1:D2) & PPE Safety Pictograms (O1:S2)
+ * - Clean white A7:S{wsEndRow} workspace hosting:
+ *     1. Individual high-res baked PNG pictures (<xdr:pic>) with flush corner badges (STEP X, P.X.Y, OK, NG)
+ *     2. Native Excel DrawingML Floating TextBoxes (<xdr:sp> with txBox="1") right underneath each Step's photos!
+ * - Conditional bottom-docked Tool/Equipment (A:D | E:H | I:S) & 2-up BOM (BOM PN | Usage | PN Description | Remark)
+ *   tables ending at Row 54 (omitted cleanly when empty so photos receive 100% of A7:S54)
+ * - Row 55 Sign-off bar: Prepared by | Approved by | Approved by.
  */
 
 import { solveStationPages } from '../core/layoutSolver.js';
-import { computeLineBalance } from '../core/lineBalance.js';
-import { bakeStepCompositePngBytes } from './imageBaker.js';
+import {
+  bakeSingleSubMediaPngBytes,
+  drawHeaderLeftBrandAndCompliance,
+  drawHeaderRightPpeIcons,
+  bakeCanvasToPngBytes
+} from './imageBaker.js';
+
+const TOTAL_COLS = 19; // A..S (19 columns)
+const COL_WIDTH_CHARS = 9.8; // Uniform column width across A..S
+const COL_WIDTH_PT = 54.0; // Approx points per column for EMU anchor offset math
+const EMU_PER_PT = 12700;
 
 function escXml(str) {
   return String(str ?? '')
@@ -49,7 +61,7 @@ function sanitizeSheetName(raw, usedSet) {
   return candidate;
 }
 
-// ---------------- Minimal CRC32 + ZIP Builder (Zero Dependencies) ----------------
+// ---------------- Minimal CRC32 + ZIP Builder ----------------
 const CRC_TABLE = (() => {
   const t = new Uint32Array(256);
   for (let i = 0; i < 256; i += 1) {
@@ -71,9 +83,7 @@ function crc32(bytes) {
 }
 
 async function deflateRawBytes(u8) {
-  if (typeof CompressionStream === 'undefined') {
-    return { method: 0, data: u8 };
-  }
+  if (typeof CompressionStream === 'undefined') return { method: 0, data: u8 };
   try {
     const cs = new CompressionStream('deflate-raw');
     const writer = cs.writable.getWriter();
@@ -109,7 +119,6 @@ async function buildZipBlob(entries) {
     const nameBytes = enc.encode(entry.path);
     const rawBytes = typeof entry.content === 'string' ? enc.encode(entry.content) : entry.content;
     const crc = crc32(rawBytes);
-    // PNGs are already compressed -> store method 0 is instant; XML compresses ~85% with deflate-raw
     const compressed = entry.path.endsWith('.png')
       ? { method: 0, data: rawBytes }
       : await deflateRawBytes(rawBytes);
@@ -118,7 +127,7 @@ async function buildZipBlob(entries) {
     const lv = new DataView(localHdr.buffer);
     lv.setUint32(0, 0x04034b50, true);
     lv.setUint16(4, 20, true);
-    lv.setUint16(6, 0x0800, true); // UTF-8 flag
+    lv.setUint16(6, 0x0800, true);
     lv.setUint16(8, compressed.method, true);
     lv.setUint16(10, 0, true);
     lv.setUint16(12, 0x5911, true);
@@ -172,354 +181,441 @@ async function buildZipBlob(entries) {
   });
 }
 
-// ---------------- OpenXML Styles ----------------
+// ---------------- OpenXML Styles (Times New Roman 11pt Standard) ----------------
 function buildStylesXml() {
   // Style IDs:
-  // 0: default
-  // 1: Title banner (dark navy bg, white bold 14pt centered)
-  // 2: Header label cell (slate fill, bold 9pt)
-  // 3: Header value cell (white fill, bold 10pt)
-  // 4: Step image frame cell (bordered white)
-  // 5: Step trilingual text cell (wrapText=1, top-left aligned, 9.5pt, thin border)
-  // 6: Amber BOM/Tools section header (golden amber fill #FDE68A, bold 9.5pt, no-wrap)
-  // 7: BOM/Tools single-line cell (wrapText=0, thin border, 9pt)
+  // 0: Default Times New Roman 11pt
+  // 1: Banner Title (Times New Roman 12pt Bold Centered, wrapText=1, thin border)
+  // 2: Header Label Cell (light gray #E2E8F0, Times New Roman 10.5pt Bold Centered)
+  // 3: Header Value Cell (white, Times New Roman 11pt Centered, wrapText=1)
+  // 4: Workspace Left Edge Cell (thin left border)
+  // 5: Workspace Right Edge Cell (thin right border)
+  // 6: Amber Table Header (#DF8244, Times New Roman 10pt Bold Centered, single-line)
+  // 7: Table Data Cell (Times New Roman 10pt Left, single-line no-wrap, thin border)
+  // 8: Sign-off Footer Cell (Times New Roman 10.5pt Left, thin border)
+  // 9: Workspace Blank Interior Cell (no border)
+  // 10: Workspace Bottom-Left / Bottom / Bottom-Right when no BOM table
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <fonts count="5">
-    <font><sz val="10"/><name val="Arial"/></font>
-    <font><b/><sz val="13"/><color rgb="FFFFFFFF"/><name val="Arial"/></font>
-    <font><b/><sz val="9"/><color rgb="FF1E293B"/><name val="Arial"/></font>
-    <font><b/><sz val="10"/><color rgb="FF0F172A"/><name val="Arial"/></font>
-    <font><sz val="9.5"/><color rgb="FF0F172A"/><name val="Arial"/></font>
+  <fonts count="4">
+    <font><sz val="11"/><color rgb="FF000000"/><name val="Times New Roman"/></font>
+    <font><b/><sz val="12"/><color rgb="FF000000"/><name val="Times New Roman"/></font>
+    <font><b/><sz val="10.5"/><color rgb="FF000000"/><name val="Times New Roman"/></font>
+    <font><sz val="10"/><color rgb="FF000000"/><name val="Times New Roman"/></font>
   </fonts>
-  <fills count="5">
+  <fills count="4">
     <fill><patternFill patternType="none"/></fill>
     <fill><patternFill patternType="gray125"/></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FF1E3A8A"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFE2E8F0"/></patternFill></fill>
-    <fill><patternFill patternType="solid"><fgColor rgb="FFFDE68A"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFDF8244"/></patternFill></fill>
   </fills>
-  <borders count="2">
+  <borders count="5">
     <border><left/><right/><top/><bottom/><diagonal/></border>
     <border>
-      <left style="thin"><color rgb="FF94A3B8"/></left>
-      <right style="thin"><color rgb="FF94A3B8"/></right>
-      <top style="thin"><color rgb="FF94A3B8"/></top>
-      <bottom style="thin"><color rgb="FF94A3B8"/></bottom>
+      <left style="thin"><color rgb="FF475569"/></left>
+      <right style="thin"><color rgb="FF475569"/></right>
+      <top style="thin"><color rgb="FF475569"/></top>
+      <bottom style="thin"><color rgb="FF475569"/></bottom>
       <diagonal/>
     </border>
+    <border><left style="thin"><color rgb="FF475569"/></left><right/><top/><bottom/><diagonal/></border>
+    <border><left/><right style="thin"><color rgb="FF475569"/></right><top/><bottom/><diagonal/></border>
+    <border><left/><right/><top/><bottom style="thin"><color rgb="FF475569"/></bottom><diagonal/></border>
   </borders>
   <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-  <cellXfs count="8">
+  <cellXfs count="11">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
-    <xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">
+    <xf numFmtId="0" fontId="1" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1">
+      <alignment horizontal="center" vertical="center" wrapText="1"/>
+    </xf>
+    <xf numFmtId="0" fontId="2" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">
       <alignment horizontal="center" vertical="center"/>
     </xf>
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1">
+      <alignment horizontal="center" vertical="center" wrapText="1"/>
+    </xf>
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="2" xfId="0" applyBorder="1"/>
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="3" xfId="0" applyBorder="1"/>
     <xf numFmtId="0" fontId="2" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">
-      <alignment horizontal="center" vertical="center"/>
+      <alignment horizontal="center" vertical="center" wrapText="0"/>
     </xf>
     <xf numFmtId="0" fontId="3" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1">
-      <alignment horizontal="center" vertical="center"/>
-    </xf>
-    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1"/>
-    <xf numFmtId="0" fontId="4" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1">
-      <alignment horizontal="left" vertical="top" wrapText="1"/>
-    </xf>
-    <xf numFmtId="0" fontId="2" fillId="4" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">
       <alignment horizontal="left" vertical="center" wrapText="0"/>
     </xf>
-    <xf numFmtId="0" fontId="4" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1">
-      <alignment horizontal="left" vertical="center" wrapText="0"/>
+    <xf numFmtId="0" fontId="0" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">
+      <alignment horizontal="left" vertical="center"/>
     </xf>
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="4" xfId="0" applyBorder="1"/>
   </cellXfs>
 </styleSheet>`;
 }
 
-function buildRichTextInlineCell(ref, styleId, lines) {
-  const joined = (lines || []).map((ln) => ln.text).join('\n');
-  return `<c r="${ref}" s="${styleId}" t="inlineStr"><is><t xml:space="preserve">${escXml(joined)}</t></is></c>`;
-}
-
-function buildPlainCell(ref, styleId, val) {
+function cellXml(ref, styleId, val = '') {
+  if (val === '' || val === null || val === undefined) {
+    return `<c r="${ref}" s="${styleId}"/>`;
+  }
   if (typeof val === 'number' && Number.isFinite(val)) {
     return `<c r="${ref}" s="${styleId}"><v>${val}</v></c>`;
   }
   return `<c r="${ref}" s="${styleId}" t="inlineStr"><is><t xml:space="preserve">${escXml(val)}</t></is></c>`;
 }
 
-function buildMergedBorderRowCells(rowNo, cStart, cEnd, styleId, firstValRichOrPlain, isRich = false) {
-  const cells = [];
+function spanCellsXml(rowNo, cStart, cEnd, styleId, firstVal = '') {
+  let out = '';
   for (let c = cStart; c <= cEnd; c += 1) {
-    const ref = `${colLetter(c)}${rowNo}`;
-    if (c === cStart) {
-      cells.push(
-        isRich
-          ? buildRichTextInlineCell(ref, styleId, firstValRichOrPlain)
-          : buildPlainCell(ref, styleId, firstValRichOrPlain)
-      );
-    } else {
-      cells.push(`<c r="${ref}" s="${styleId}"/>`);
-    }
+    out += cellXml(`${colLetter(c)}${rowNo}`, styleId, c === cStart ? firstVal : '');
   }
-  return cells.join('');
+  return out;
 }
 
 /**
- * Build one B4 MOI Worksheet XML + Drawing XML for a solved Station Page.
- * Uses a 20-column grid (A..T) so 1, 2, 3, 4, or 5 columns divide cleanly!
+ * Convert a normalized [0..1] workspace rect { x, y, w, h } into DrawingML 0-based (col, colOff, row, rowOff) anchors
+ * inside Rows [wsStartRow..wsEndRow] (1-based) and Columns A..S (1..19).
  */
-function buildMoiPageSheetXml(pageDesc, drawingRelId) {
-  const TOTAL_COLS = 20; // A..T
-  const rowsXml = [];
+function workspaceRectToTwoCellAnchor(rect, wsStartRow1, wsEndRow1, rowHeightPt = 13.5) {
+  const totalWsRows = wsEndRow1 - wsStartRow1 + 1;
+  const totalWidthPt = TOTAL_COLS * COL_WIDTH_PT;
+  const totalHeightPt = totalWsRows * rowHeightPt;
+
+  const toColPos = (normX) => {
+    const clampedPt = Math.max(0, Math.min(totalWidthPt - 1, normX * totalWidthPt));
+    const col0 = Math.min(TOTAL_COLS - 1, Math.floor(clampedPt / COL_WIDTH_PT));
+    const remPt = clampedPt - col0 * COL_WIDTH_PT;
+    return { col0, colOff: Math.round(remPt * EMU_PER_PT) };
+  };
+
+  const toRowPos = (normY) => {
+    const clampedPt = Math.max(0, Math.min(totalHeightPt - 1, normY * totalHeightPt));
+    const relRow = Math.min(totalWsRows - 1, Math.floor(clampedPt / rowHeightPt));
+    const remPt = clampedPt - relRow * rowHeightPt;
+    return { row0: wsStartRow1 - 1 + relRow, rowOff: Math.round(remPt * EMU_PER_PT) };
+  };
+
+  const fromC = toColPos(rect.x);
+  const fromR = toRowPos(rect.y);
+  const toC = toColPos(rect.x + rect.w);
+  const toR = toRowPos(rect.y + rect.h);
+
+  return {
+    fromCol0: fromC.col0,
+    fromColOff: fromC.colOff,
+    fromRow0: fromR.row0,
+    fromRowOff: fromR.rowOff,
+    toCol0: toC.col0,
+    toColOff: toC.colOff,
+    toRow0: toR.row0,
+    toRowOff: toR.rowOff
+  };
+}
+
+function buildPictureAnchorXml(anc, rId, shapeId, name) {
+  return `
+    <xdr:twoCellAnchor>
+      <xdr:from>
+        <xdr:col>${anc.fromCol0}</xdr:col><xdr:colOff>${anc.fromColOff}</xdr:colOff>
+        <xdr:row>${anc.fromRow0}</xdr:row><xdr:rowOff>${anc.fromRowOff}</xdr:rowOff>
+      </xdr:from>
+      <xdr:to>
+        <xdr:col>${anc.toCol0}</xdr:col><xdr:colOff>${anc.toColOff}</xdr:colOff>
+        <xdr:row>${anc.toRow0}</xdr:row><xdr:rowOff>${anc.toRowOff}</xdr:rowOff>
+      </xdr:to>
+      <xdr:pic>
+        <xdr:nvPicPr>
+          <xdr:cNvPr id="${shapeId}" name="${escXml(name)}"/>
+          <xdr:cNvPicPr><a:picLocks noChangeAspect="0"/></xdr:cNvPicPr>
+        </xdr:nvPicPr>
+        <xdr:blipFill>
+          <a:blip r:embed="${rId}"/>
+          <a:stretch><a:fillRect/></a:stretch>
+        </xdr:blipFill>
+        <xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr>
+      </xdr:pic>
+      <xdr:clientData/>
+    </xdr:twoCellAnchor>`;
+}
+
+/**
+ * Build genuine Excel DrawingML Floating TextBox (<xdr:sp> with txBox="1") in Times New Roman 11pt Black (#000000).
+ */
+function buildFloatingTextBoxAnchorXml(anc, lines, shapeId, name) {
+  const paragraphsXml = (lines && lines.length > 0 ? lines : [{ text: '' }])
+    .map(
+      (ln) => `
+        <a:p>
+          <a:pPr algn="l"/>
+          <a:r>
+            <a:rPr lang="vi-VN" sz="1100" b="0">
+              <a:solidFill><a:srgbClr val="000000"/></a:solidFill>
+              <a:latin typeface="Times New Roman"/>
+              <a:ea typeface="Times New Roman"/>
+              <a:cs typeface="Times New Roman"/>
+            </a:rPr>
+            <a:t>${escXml(ln.text)}</a:t>
+          </a:r>
+        </a:p>`
+    )
+    .join('');
+
+  return `
+    <xdr:twoCellAnchor>
+      <xdr:from>
+        <xdr:col>${anc.fromCol0}</xdr:col><xdr:colOff>${anc.fromColOff}</xdr:colOff>
+        <xdr:row>${anc.fromRow0}</xdr:row><xdr:rowOff>${anc.fromRowOff}</xdr:rowOff>
+      </xdr:from>
+      <xdr:to>
+        <xdr:col>${anc.toCol0}</xdr:col><xdr:colOff>${anc.toColOff}</xdr:colOff>
+        <xdr:row>${anc.toRow0}</xdr:row><xdr:rowOff>${anc.toRowOff}</xdr:rowOff>
+      </xdr:to>
+      <xdr:sp macro="" textlink="">
+        <xdr:nvSpPr>
+          <xdr:cNvPr id="${shapeId}" name="${escXml(name)}"/>
+          <xdr:cNvSpPr txBox="1"/>
+        </xdr:nvSpPr>
+        <xdr:spPr>
+          <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+          <a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>
+          <a:ln w="9525"><a:solidFill><a:srgbClr val="475569"/></a:solidFill></a:ln>
+        </xdr:spPr>
+        <xdr:txBody>
+          <a:bodyPr vertOverflow="clip" horzOverflow="overflow" wrap="square" lIns="57150" tIns="38100" rIns="57150" bIns="38100" anchor="t"/>
+          <a:lstStyle/>
+          ${paragraphsXml}
+        </xdr:txBody>
+      </xdr:sp>
+      <xdr:clientData/>
+    </xdr:twoCellAnchor>`;
+}
+
+/**
+ * Build exact A1:S55 Worksheet XML matching `Mẫu MOI mới` on ISO B4 Landscape (paperSize=42, 250x353mm).
+ */
+function buildMoiIsoB4SheetXml(pageDesc, drawingRelId) {
+  const rowsMap = new Map(); // rowNo -> cells xml string
+  const rowHeights = new Map();
   const merges = [];
+  const h = pageDesc.header;
 
   const addMerge = (r1, c1, r2, c2) => {
     if (r1 === r2 && c1 === c2) return;
     merges.push(`<mergeCell ref="${colLetter(c1)}${r1}:${colLetter(c2)}${r2}"/>`);
   };
 
-  // Row 1: Title Banner
-  rowsXml.push(
-    `<row r="1" ht="26" customHeight="1">${buildMergedBorderRowCells(
-      1,
-      1,
-      TOTAL_COLS,
-      1,
-      'MANUFACTURING OPERATION INSTRUCTION (MOI / HƯỚNG DẪN THAO TÁC SẢN XUẤT / 制造作业指导书)'
-    )}</row>`
+  // --- ROWS 1..2: BANNER & COMPLIANCE / PPE ---
+  rowHeights.set(1, 19);
+  rowHeights.set(2, 19);
+  const bannerTitle = 'HƯỚNG DẪN THAO TÁC SẢN XUẤT\nMANUFACTURING OPERATION INSTRUCTION';
+  rowsMap.set(
+    1,
+    spanCellsXml(1, 1, 4, 3, '') +
+      spanCellsXml(1, 5, 14, 1, bannerTitle) +
+      spanCellsXml(1, 15, 19, 3, '')
   );
-  addMerge(1, 1, 1, TOTAL_COLS);
+  rowsMap.set(
+    2,
+    spanCellsXml(2, 1, 4, 3, '') +
+      spanCellsXml(2, 5, 14, 1, '') +
+      spanCellsXml(2, 15, 19, 3, '')
+  );
+  addMerge(1, 1, 2, 4);   // A1:D2 Logo + ESD + RoHS
+  addMerge(1, 5, 2, 14);  // E1:N2 Title
+  addMerge(1, 15, 2, 19); // O1:S2 PPE Icons
 
-  // Row 2..4: 12-field Header
-  const h = pageDesc.header;
-  const headerRows = [
-    [
-      { lbl: 'Model', val: h.modelName, spanLbl: 2, spanVal: 3 },
-      { lbl: 'FG P/N', val: h.fgPn, spanLbl: 2, spanVal: 3 },
-      { lbl: 'Doc No', val: h.docNo, spanLbl: 2, spanVal: 3 },
-      { lbl: 'Ver / Page', val: `${h.version} (${pageDesc.pageLabel})`, spanLbl: 2, spanVal: 3 }
-    ],
-    [
-      { lbl: 'Station (Label)', val: h.stationCode, spanLbl: 2, spanVal: 3 },
-      { lbl: 'Station Name', val: h.stationDesc, spanLbl: 2, spanVal: 8 },
-      { lbl: 'H.C / C.T / UPH', val: `HC: ${h.hc} | CT: ${h.ctSec}s | UPH: ${h.uph}`, spanLbl: 2, spanVal: 3 }
-    ],
-    [
-      { lbl: 'Update Date', val: h.updatedDate, spanLbl: 2, spanVal: 3 },
-      { lbl: 'History / ECN', val: h.historyNote, spanLbl: 2, spanVal: 13 }
-    ]
-  ];
+  // --- ROWS 3..6: 12-FIELD HEADER ---
+  for (let r = 3; r <= 6; r += 1) rowHeights.set(r, 16.5);
 
-  headerRows.forEach((hRow, idx) => {
-    const rNo = idx + 2;
-    let curCol = 1;
+  const fgDisplay = String(h.fgPn || '').toUpperCase().startsWith('FG')
+    ? h.fgPn
+    : `FG PN: ${h.fgPn}`;
+
+  rowsMap.set(
+    3,
+    spanCellsXml(3, 1, 2, 2, 'Model') +
+      cellXml('C3', 2, 'Page') +
+      spanCellsXml(3, 4, 8, 3, fgDisplay) +
+      cellXml('I3', 2, 'Station.No') +
+      spanCellsXml(3, 10, 13, 2, 'Station Description') +
+      cellXml('N3', 2, 'UPH') +
+      spanCellsXml(3, 15, 17, 2, 'History Update') +
+      spanCellsXml(3, 18, 19, 2, h.updatedDate)
+  );
+
+  rowsMap.set(
+    4,
+    spanCellsXml(4, 1, 2, 3, h.modelName) +
+      cellXml('C4', 3, pageDesc.pageLabel) +
+      spanCellsXml(4, 4, 8, 3, '') +
+      cellXml('I4', 3, h.stationCode) +
+      spanCellsXml(4, 10, 13, 3, h.stationDesc) +
+      cellXml('N4', 3, h.uph) +
+      spanCellsXml(4, 15, 19, 3, h.historyNote)
+  );
+
+  rowsMap.set(
+    5,
+    spanCellsXml(5, 1, 2, 2, 'Doc.No') +
+      cellXml('C5', 2, 'Ver') +
+      spanCellsXml(5, 4, 8, 3, '') +
+      cellXml('I5', 2, 'HC') +
+      spanCellsXml(5, 10, 13, 3, '') +
+      cellXml('N5', 2, 'C.T(Sec)') +
+      spanCellsXml(5, 15, 19, 3, '')
+  );
+
+  rowsMap.set(
+    6,
+    spanCellsXml(6, 1, 2, 3, h.docNo) +
+      cellXml('C6', 3, h.version) +
+      spanCellsXml(6, 4, 8, 3, '') +
+      cellXml('I6', 3, h.hc) +
+      spanCellsXml(6, 10, 13, 3, '') +
+      cellXml('N6', 3, h.ctSec) +
+      spanCellsXml(6, 15, 19, 3, '')
+  );
+
+  addMerge(3, 1, 3, 2);   // A3:B3 Model
+  addMerge(4, 1, 4, 2);   // A4:B4
+  addMerge(5, 1, 5, 2);   // A5:B5 Doc.No
+  addMerge(6, 1, 6, 2);   // A6:B6
+  addMerge(3, 4, 6, 8);   // D3:H6 FG PN
+  addMerge(3, 10, 3, 13); // J3:M3 Station Description
+  addMerge(4, 10, 6, 13); // J4:M6
+  addMerge(3, 15, 3, 17); // O3:Q3 History Update
+  addMerge(3, 18, 3, 19); // R3:S3 Date
+  addMerge(4, 15, 6, 19); // O4:S6 History Note
+
+  // --- ROWS 7..wsEndRow: CLEAN WHITE FLOATING WORKSPACE ---
+  const wsStart = pageDesc.workspaceStartRow;
+  const wsEnd = pageDesc.workspaceEndRow;
+  const WS_ROW_HT = 13.5;
+
+  for (let r = wsStart; r <= wsEnd; r += 1) {
+    rowHeights.set(r, WS_ROW_HT);
     let rowCells = '';
-    for (const seg of hRow) {
-      rowCells += buildMergedBorderRowCells(rNo, curCol, curCol + seg.spanLbl - 1, 2, seg.lbl);
-      addMerge(rNo, curCol, rNo, curCol + seg.spanLbl - 1);
-      curCol += seg.spanLbl;
-
-      rowCells += buildMergedBorderRowCells(rNo, curCol, curCol + seg.spanVal - 1, 3, seg.val);
-      addMerge(rNo, curCol, rNo, curCol + seg.spanVal - 1);
-      curCol += seg.spanVal;
+    for (let c = 1; c <= TOTAL_COLS; c += 1) {
+      let sId = 9;
+      if (c === 1) sId = 4;
+      else if (c === TOTAL_COLS) sId = 5;
+      else if (r === 54) sId = 10;
+      rowCells += cellXml(`${colLetter(c)}${r}`, sId, '');
     }
-    rowsXml.push(`<row r="${rNo}" ht="20" customHeight="1">${rowCells}</row>`);
-  });
-
-  // Step Grid Workspace starting at Row 5
-  let curRow = 5;
-  const gridCols = pageDesc.grid.cols;
-  const gridRows = pageDesc.grid.rows;
-  const colSpan = Math.floor(TOTAL_COLS / gridCols);
-  const imgRowHeightPt = gridRows === 1 ? 235 : 138;
-  const txtRowHeightPt = gridRows === 1 ? 95 : 74;
-
-  const anchors = [];
-
-  for (let gr = 0; gr < gridRows; gr += 1) {
-    const imgRowNo = curRow;
-    const txtRowNo = curRow + 1;
-    let imgRowCells = '';
-    let txtRowCells = '';
-
-    for (let gc = 0; gc < gridCols; gc += 1) {
-      const cellIdx = gr * gridCols + gc;
-      const cStart = gc * colSpan + 1;
-      const cEnd = gc === gridCols - 1 ? TOTAL_COLS : (gc + 1) * colSpan;
-      const cellDesc = pageDesc.cells[cellIdx];
-
-      imgRowCells += buildMergedBorderRowCells(imgRowNo, cStart, cEnd, 4, '');
-      addMerge(imgRowNo, cStart, imgRowNo, cEnd);
-
-      if (cellDesc) {
-        txtRowCells += buildMergedBorderRowCells(txtRowNo, cStart, cEnd, 5, cellDesc.compiled.lines, true);
-        anchors.push({
-          cellDesc,
-          fromCol0: cStart - 1,
-          fromRow0: imgRowNo - 1,
-          toCol0: cEnd,
-          toRow0: imgRowNo
-        });
-      } else {
-        txtRowCells += buildMergedBorderRowCells(txtRowNo, cStart, cEnd, 4, '');
-      }
-      addMerge(txtRowNo, cStart, txtRowNo, cEnd);
-    }
-
-    rowsXml.push(`<row r="${imgRowNo}" ht="${imgRowHeightPt}" customHeight="1">${imgRowCells}</row>`);
-    rowsXml.push(`<row r="${txtRowNo}" ht="${txtRowHeightPt}" customHeight="1">${txtRowCells}</row>`);
-    curRow += 2;
+    rowsMap.set(r, rowCells);
   }
 
-  // Bottom-Up Single-Line No-Wrap Tools & BOM Table (2 items/row)
+  // --- CONDITIONAL BOTTOM-DOCKED TOOL/EQUIPMENT & BOM TABLES (ENDING AT ROW 54) ---
   const bt = pageDesc.bomAndTools;
-  if (bt.toolPairedRows.length > 0) {
-    rowsXml.push(
-      `<row r="${curRow}" ht="18" customHeight="1">${buildMergedBorderRowCells(
-        curRow,
-        1,
-        10,
-        6,
-        'TOOLS & FIXTURES / DỤNG CỤ & ĐỒ GÁ (1)'
-      )}${buildMergedBorderRowCells(curRow, 11, 20, 6, 'TOOLS & FIXTURES / DỤNG CỤ & ĐỒ GÁ (2)')}</row>`
+  let curRow = wsEnd + 1;
+
+  if (bt.hasTools) {
+    rowHeights.set(curRow, 15.5);
+    rowsMap.set(
+      curRow,
+      spanCellsXml(curRow, 1, 4, 6, 'Tool/Equipment') +
+        spanCellsXml(curRow, 5, 8, 6, 'Spec') +
+        spanCellsXml(curRow, 9, 19, 6, 'Chú ý')
     );
-    addMerge(curRow, 1, curRow, 10);
-    addMerge(curRow, 11, curRow, 20);
+    addMerge(curRow, 1, curRow, 4);
+    addMerge(curRow, 5, curRow, 8);
+    addMerge(curRow, 9, curRow, 19);
     curRow += 1;
 
-    for (const [t1, t2] of bt.toolPairedRows) {
-      const leftStr = t1 ? `${t1.toolName}  |  Spec: ${t1.toolSpec}` : '';
-      const rightStr = t2 ? `${t2.toolName}  |  Spec: ${t2.toolSpec}` : '';
-      rowsXml.push(
-        `<row r="${curRow}" ht="18" customHeight="1">${buildMergedBorderRowCells(
-          curRow,
-          1,
-          10,
-          7,
-          leftStr
-        )}${buildMergedBorderRowCells(curRow, 11, 20, 7, rightStr)}</row>`
+    for (const t of bt.tools) {
+      rowHeights.set(curRow, 15.5);
+      rowsMap.set(
+        curRow,
+        spanCellsXml(curRow, 1, 4, 7, t.toolName) +
+          spanCellsXml(curRow, 5, 8, 7, t.toolSpec) +
+          spanCellsXml(curRow, 9, 19, 7, t.toolNote || '')
       );
-      addMerge(curRow, 1, curRow, 10);
-      addMerge(curRow, 11, curRow, 20);
+      addMerge(curRow, 1, curRow, 4);
+      addMerge(curRow, 5, curRow, 8);
+      addMerge(curRow, 9, curRow, 19);
       curRow += 1;
     }
   }
 
-  if (bt.bomPairedRows.length > 0) {
-    rowsXml.push(
-      `<row r="${curRow}" ht="18" customHeight="1">${buildMergedBorderRowCells(
-        curRow,
-        1,
-        10,
-        6,
-        'BOM MATERIALS / MÃ LIỆU - TÊN LIỆU - SL - VỊ TRÍ (1)'
-      )}${buildMergedBorderRowCells(curRow, 11, 20, 6, 'BOM MATERIALS / MÃ LIỆU - TÊN LIỆU - SL - VỊ TRÍ (2)')}</row>`
+  if (bt.hasBom) {
+    rowHeights.set(curRow, 15.5);
+    rowsMap.set(
+      curRow,
+      spanCellsXml(curRow, 1, 3, 6, 'BOM PN') +
+        cellXml(`D${curRow}`, 6, 'Usage') +
+        spanCellsXml(curRow, 5, 7, 6, 'PN Description') +
+        spanCellsXml(curRow, 8, 10, 6, 'Remark') +
+        spanCellsXml(curRow, 11, 13, 6, 'BOM PN') +
+        cellXml(`N${curRow}`, 6, 'Usage') +
+        spanCellsXml(curRow, 15, 17, 6, 'PN Description') +
+        spanCellsXml(curRow, 18, 19, 6, 'Remark')
     );
-    addMerge(curRow, 1, curRow, 10);
-    addMerge(curRow, 11, curRow, 20);
+    addMerge(curRow, 1, curRow, 3);
+    addMerge(curRow, 5, curRow, 7);
+    addMerge(curRow, 8, curRow, 10);
+    addMerge(curRow, 11, curRow, 13);
+    addMerge(curRow, 15, curRow, 17);
+    addMerge(curRow, 18, curRow, 19);
     curRow += 1;
 
     for (const [b1, b2] of bt.bomPairedRows) {
-      const leftStr = b1 ? `P/N: ${b1.partCode} | ${b1.partName} | Qty: ${b1.qty} | Loc: ${b1.remark}` : '';
-      const rightStr = b2 ? `P/N: ${b2.partCode} | ${b2.partName} | Qty: ${b2.qty} | Loc: ${b2.remark}` : '';
-      rowsXml.push(
-        `<row r="${curRow}" ht="18" customHeight="1">${buildMergedBorderRowCells(
-          curRow,
-          1,
-          10,
-          7,
-          leftStr
-        )}${buildMergedBorderRowCells(curRow, 11, 20, 7, rightStr)}</row>`
+      rowHeights.set(curRow, 15.5);
+      rowsMap.set(
+        curRow,
+        spanCellsXml(curRow, 1, 3, 7, b1 ? b1.partCode : '') +
+          cellXml(`D${curRow}`, 7, b1 ? b1.qty : '') +
+          spanCellsXml(curRow, 5, 7, 7, b1 ? b1.partName : '') +
+          spanCellsXml(curRow, 8, 10, 7, b1 ? b1.remark : '') +
+          spanCellsXml(curRow, 11, 13, 7, b2 ? b2.partCode : '') +
+          cellXml(`N${curRow}`, 7, b2 ? b2.qty : '') +
+          spanCellsXml(curRow, 15, 17, 7, b2 ? b2.partName : '') +
+          spanCellsXml(curRow, 18, 19, 7, b2 ? b2.remark : '')
       );
-      addMerge(curRow, 1, curRow, 10);
-      addMerge(curRow, 11, curRow, 20);
+      addMerge(curRow, 1, curRow, 3);
+      addMerge(curRow, 5, curRow, 7);
+      addMerge(curRow, 8, curRow, 10);
+      addMerge(curRow, 11, curRow, 13);
+      addMerge(curRow, 15, curRow, 17);
+      addMerge(curRow, 18, curRow, 19);
       curRow += 1;
     }
   }
 
-  const colsDef = `<cols><col min="1" max="${TOTAL_COLS}" width="9.2" customWidth="1"/></cols>`;
-  const mergeXml = merges.length > 0 ? `<mergeCells count="${merges.length}">${merges.join('')}</mergeCells>` : '';
+  // --- ROW 55: SIGN-OFF FOOTER ---
+  rowHeights.set(55, 20);
+  rowsMap.set(
+    55,
+    spanCellsXml(55, 1, 4, 8, `Prepared by: ${h.preparedBy || ''}`) +
+      spanCellsXml(55, 5, 9, 8, `Approved by: ${h.approvedBy1 || ''}`) +
+      spanCellsXml(55, 10, 19, 8, `Approved by: ${h.approvedBy2 || ''}`)
+  );
+  addMerge(55, 1, 55, 4);
+  addMerge(55, 5, 55, 9);
+  addMerge(55, 10, 55, 19);
+
+  const orderedRowsXml = [];
+  for (let r = 1; r <= 55; r += 1) {
+    const ht = rowHeights.get(r) || 13.5;
+    orderedRowsXml.push(`<row r="${r}" ht="${ht}" customHeight="1">${rowsMap.get(r) || ''}</row>`);
+  }
+
+  const colsDef = `<cols><col min="1" max="${TOTAL_COLS}" width="${COL_WIDTH_CHARS}" customWidth="1"/></cols>`;
+  const mergeXml = `<mergeCells count="${merges.length}">${merges.join('')}</mergeCells>`;
   const drawingTag = drawingRelId ? `<drawing r:id="${drawingRelId}"/>` : '';
 
-  const sheetXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+  // paperSize="42" = ISO B4 (250 mm x 353 mm) in ECMA-376 OpenXML
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
   <sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>
   <sheetViews><sheetView workbookViewId="0" showGridLines="0"/></sheetViews>
   ${colsDef}
-  <sheetData>${rowsXml.join('')}</sheetData>
+  <sheetData>${orderedRowsXml.join('')}</sheetData>
   ${mergeXml}
-  <pageMargins left="0.25" right="0.25" top="0.25" bottom="0.25" header="0.15" footer="0.15"/>
-  <pageSetup paperSize="12" orientation="landscape" fitToWidth="1" fitToHeight="1"/>
+  <pageMargins left="0.22" right="0.22" top="0.22" bottom="0.22" header="0.12" footer="0.12"/>
+  <pageSetup paperSize="42" orientation="landscape" fitToWidth="1" fitToHeight="1"/>
   ${drawingTag}
-</worksheet>`;
-
-  return { sheetXml, anchors };
-}
-
-function buildLineBalanceSummarySheetXml(project) {
-  const lb = computeLineBalance(project);
-  const rows = [];
-  rows.push(
-    `<row r="1" ht="26" customHeight="1">${buildMergedBorderRowCells(
-      1,
-      1,
-      8,
-      1,
-      `LINE BALANCE & PROCESS FLOW SUMMARY — ${project.meta.modelName} (${project.meta.fgPn})`
-    )}</row>`
-  );
-
-  rows.push(
-    `<row r="2" ht="21" customHeight="1">${[
-      buildPlainCell('A2', 2, 'Takt Time (s)'),
-      buildPlainCell('B2', 3, lb.taktTimeSec),
-      buildPlainCell('C2', 2, 'Bottleneck'),
-      buildPlainCell('D2', 3, `${lb.bottleneckStationCode} (${lb.bottleneckCtSec}s)`),
-      buildPlainCell('E2', 2, 'Line UPH'),
-      buildPlainCell('F2', 3, lb.lineUph),
-      buildPlainCell('G2', 2, 'LOB Efficiency'),
-      buildPlainCell('H2', 3, `${lb.lobPercent}%`)
-    ].join('')}</row>`
-  );
-
-  const hdrs = ['No', 'Station Label', 'Family', 'Steps', 'Photos (P.X.Y)', 'H.C', 'C.T. (sec)', 'Station UPH'];
-  rows.push(
-    `<row r="4" ht="20" customHeight="1">${hdrs
-      .map((h, i) => buildPlainCell(`${colLetter(i + 1)}4`, 6, h))
-      .join('')}</row>`
-  );
-
-  lb.stations.forEach((st, idx) => {
-    const r = idx + 5;
-    rows.push(
-      `<row r="${r}" ht="19" customHeight="1">${[
-        buildPlainCell(`A${r}`, 3, idx + 1),
-        buildPlainCell(`B${r}`, 3, st.stationCode),
-        buildPlainCell(`C${r}`, 7, st.family),
-        buildPlainCell(`D${r}`, 3, st.stepCount),
-        buildPlainCell(`E${r}`, 3, st.subImageCount),
-        buildPlainCell(`F${r}`, 3, st.hc),
-        buildPlainCell(`G${r}`, 3, st.effectiveCtSec),
-        buildPlainCell(`H${r}`, 3, st.stationUph)
-      ].join('')}</row>`
-    );
-  });
-
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <cols>
-    <col min="1" max="1" width="7" customWidth="1"/>
-    <col min="2" max="3" width="18" customWidth="1"/>
-    <col min="4" max="8" width="16" customWidth="1"/>
-  </cols>
-  <sheetData>${rows.join('')}</sheetData>
-  <mergeCells count="1"><mergeCell ref="A1:H1"/></mergeCells>
-  <pageSetup paperSize="9" orientation="landscape"/>
 </worksheet>`;
 }
 
 /**
- * Generate and download complete .xlsx MOI Workbook for the entire line.
+ * Export complete ISO B4 A1:S55 .xlsx MOI Workbook with native DrawingML Floating TextBoxes.
  */
 export async function exportProjectToXlsx(project) {
   const zipEntries = [];
@@ -529,91 +625,140 @@ export async function exportProjectToXlsx(project) {
   let drawingCounter = 1;
   let sheetIndex = 1;
 
-  for (const station of project.stations || []) {
-    const pages = solveStationPages(station, project, 10);
-    for (const page of pages) {
-      const rawTab = pages.length > 1 ? `${station.stationCode}_P${page.pageNo}` : station.stationCode;
-      const tabName = sanitizeSheetName(rawTab, usedNames);
-      const hasImages = page.cells.length > 0;
-      const drawId = hasImages ? drawingCounter++ : null;
-      const { sheetXml, anchors } = buildMoiPageSheetXml(page, hasImages ? 'rId1' : null);
+  // Bake shared Header Left (Logo + ESD + RoHS) & Header Right (PPE Icons) PNGs once
+  const leftCvs = document.createElement('canvas');
+  leftCvs.width = 360;
+  leftCvs.height = 68;
+  await drawHeaderLeftBrandAndCompliance(leftCvs, project.meta);
+  const leftBannerPng = await bakeCanvasToPngBytes(leftCvs);
+  const leftBannerMedia = `image${mediaCounter++}.png`;
+  zipEntries.push({ path: `xl/media/${leftBannerMedia}`, content: leftBannerPng });
 
+  const rightCvs = document.createElement('canvas');
+  rightCvs.width = 280;
+  rightCvs.height = 68;
+  drawHeaderRightPpeIcons(rightCvs, project.meta);
+  const rightPpePng = await bakeCanvasToPngBytes(rightCvs);
+  const rightPpeMedia = `image${mediaCounter++}.png`;
+  zipEntries.push({ path: `xl/media/${rightPpeMedia}`, content: rightPpePng });
+
+  for (const station of project.stations || []) {
+    const pages = solveStationPages(station, project, 8);
+    for (const page of pages) {
+      const rawTab = pages.length > 1 ? `${station.stationCode}_${page.pageNo}` : station.stationCode;
+      const tabName = sanitizeSheetName(rawTab, usedNames);
+      const drawId = drawingCounter++;
+      const sheetXml = buildMoiIsoB4SheetXml(page, 'rId1');
       const sheetFile = `sheet${sheetIndex}.xml`;
       zipEntries.push({ path: `xl/worksheets/${sheetFile}`, content: sheetXml });
 
-      if (hasImages) {
-        const drawRels = [];
-        const drawAnchorsXml = [];
+      const drawRels = [];
+      const drawAnchors = [];
+      let relIdx = 1;
+      let shapeId = 2;
 
-        for (let aIdx = 0; aIdx < anchors.length; aIdx += 1) {
-          const anc = anchors[aIdx];
-          const pngBytes = await bakeStepCompositePngBytes(anc.cellDesc.step, 720, 440);
+      // 1. Header Left Banner (A1:D2 -> col 0..4, row 0..2)
+      const rIdLeft = `rId${relIdx++}`;
+      drawRels.push(
+        `<Relationship Id="${rIdLeft}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/${leftBannerMedia}"/>`
+      );
+      drawAnchors.push(
+        buildPictureAnchorXml(
+          { fromCol0: 0, fromColOff: 25400, fromRow0: 0, fromRowOff: 19050, toCol0: 4, toColOff: -25400, toRow0: 2, toRowOff: -19050 },
+          rIdLeft,
+          shapeId++,
+          'Header_Brand_Compliance'
+        )
+      );
+
+      // 2. Header Right PPE Pictograms (O1:S2 -> col 14..19, row 0..2)
+      const rIdRight = `rId${relIdx++}`;
+      drawRels.push(
+        `<Relationship Id="${rIdRight}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/${rightPpeMedia}"/>`
+      );
+      drawAnchors.push(
+        buildPictureAnchorXml(
+          { fromCol0: 14, fromColOff: 25400, fromRow0: 0, fromRowOff: 19050, toCol0: 19, toColOff: -25400, toRow0: 2, toRowOff: -19050 },
+          rIdRight,
+          shapeId++,
+          'Header_PPE_Icons'
+        )
+      );
+
+      // 3. Step Photo Shapes (<xdr:pic>) + Native Floating TextBoxes (<xdr:sp txBox="1">)
+      for (const cluster of page.clusters) {
+        for (const pItem of cluster.photoRects) {
+          const pngBytes = await bakeSingleSubMediaPngBytes(pItem.sub, 580, 400);
           const imgName = `image${mediaCounter++}.png`;
-          const rId = `rId${aIdx + 1}`;
+          const rId = `rId${relIdx++}`;
           zipEntries.push({ path: `xl/media/${imgName}`, content: pngBytes });
           drawRels.push(
             `<Relationship Id="${rId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/${imgName}"/>`
           );
-
-          drawAnchorsXml.push(`
-            <xdr:twoCellAnchor editAs="oneCell">
-              <xdr:from>
-                <xdr:col>${anc.fromCol0}</xdr:col><xdr:colOff>38100</xdr:colOff>
-                <xdr:row>${anc.fromRow0}</xdr:row><xdr:rowOff>38100</xdr:rowOff>
-              </xdr:from>
-              <xdr:to>
-                <xdr:col>${anc.toCol0}</xdr:col><xdr:colOff>-38100</xdr:colOff>
-                <xdr:row>${anc.toRow0}</xdr:row><xdr:rowOff>-38100</xdr:rowOff>
-              </xdr:to>
-              <xdr:pic>
-                <xdr:nvPicPr>
-                  <xdr:cNvPr id="${aIdx + 2}" name="Step_${anc.cellDesc.step.stepNo}"/>
-                  <xdr:cNvPicPr><a:picLocks noChangeAspect="0"/></xdr:cNvPicPr>
-                </xdr:nvPicPr>
-                <xdr:blipFill>
-                  <a:blip r:embed="${rId}"/>
-                  <a:stretch><a:fillRect/></a:stretch>
-                </xdr:blipFill>
-                <xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr>
-              </xdr:pic>
-              <xdr:clientData/>
-            </xdr:twoCellAnchor>`);
+          const anc = workspaceRectToTwoCellAnchor(pItem.rect, page.workspaceStartRow, page.workspaceEndRow);
+          drawAnchors.push(buildPictureAnchorXml(anc, rId, shapeId++, `Photo_${pItem.sub.pxyCode}`));
         }
 
-        const drawingFile = `drawing${drawId}.xml`;
-        zipEntries.push({
-          path: `xl/drawings/${drawingFile}`,
-          content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        // Genuine Floating TextBox directly beneath this Step's photos
+        const tbAnc = workspaceRectToTwoCellAnchor(
+          cluster.textBoxRect,
+          page.workspaceStartRow,
+          page.workspaceEndRow
+        );
+        drawAnchors.push(
+          buildFloatingTextBoxAnchorXml(
+            tbAnc,
+            cluster.compiled.lines,
+            shapeId++,
+            `TextBox_Step_${cluster.step.stepNo}`
+          )
+        );
+      }
+
+      // 4. Right-hand OK / NG Comparison Photo Shapes (no TextBox)
+      for (const refItem of page.okNgRects) {
+        const pngBytes = await bakeSingleSubMediaPngBytes(refItem.sub, 560, 380);
+        const imgName = `image${mediaCounter++}.png`;
+        const rId = `rId${relIdx++}`;
+        zipEntries.push({ path: `xl/media/${imgName}`, content: pngBytes });
+        drawRels.push(
+          `<Relationship Id="${rId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/${imgName}"/>`
+        );
+        const anc = workspaceRectToTwoCellAnchor(refItem.rect, page.workspaceStartRow, page.workspaceEndRow);
+        drawAnchors.push(buildPictureAnchorXml(anc, rId, shapeId++, `Ref_${refItem.sub.badge}`));
+      }
+
+      const drawingFile = `drawing${drawId}.xml`;
+      zipEntries.push({
+        path: `xl/drawings/${drawingFile}`,
+        content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"
           xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
           xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-  ${drawAnchorsXml.join('')}
+  ${drawAnchors.join('')}
 </xdr:wsDr>`
-        });
-        zipEntries.push({
-          path: `xl/drawings/_rels/${drawingFile}.rels`,
-          content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+      });
+      zipEntries.push({
+        path: `xl/drawings/_rels/${drawingFile}.rels`,
+        content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   ${drawRels.join('')}
 </Relationships>`
-        });
-        zipEntries.push({
-          path: `xl/worksheets/_rels/${sheetFile}.rels`,
-          content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+      });
+      zipEntries.push({
+        path: `xl/worksheets/_rels/${sheetFile}.rels`,
+        content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/${drawingFile}"/>
 </Relationships>`
-        });
-      }
+      });
 
       sheetsMeta.push({ name: tabName, sheetFile });
       sheetIndex += 1;
     }
   }
 
-  // Core workbook & package XMLs
   zipEntries.push({ path: 'xl/styles.xml', content: buildStylesXml() });
-
   zipEntries.push({
     path: 'xl/workbook.xml',
     content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -680,7 +825,7 @@ export async function exportProjectToXlsx(project) {
   const a = document.createElement('a');
   const safeModel = String(project.meta.modelName || 'MOI').replace(/[^A-Za-z0-9_-]/g, '_');
   a.href = url;
-  a.download = `MOI_${safeModel}_${project.meta.version || 'A0'}.xlsx`;
+  a.download = `MOI_${safeModel}_${project.meta.version || '1'}.xlsx`;
   document.body.appendChild(a);
   a.click();
   a.remove();
