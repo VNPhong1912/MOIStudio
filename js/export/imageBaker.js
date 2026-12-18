@@ -115,19 +115,15 @@ export function resolveTransformedSource(img, sub, ignoreCrop = false) {
 }
 
 /**
- * Compute exact draw rectangle inside `rect = { x, y, w, h }`.
- * When `rect` is aspect-locked to the image (within 4% rounding tolerance), draws 100% edge-to-edge!
+ * Compute exact contain-fit draw rectangle inside `rect = { x, y, w, h }` so %UV coordinates remain exact.
  */
-export function computeSubMediaDrawRect(rect, srcW, srcH, forceContain = false) {
+export function computeSubMediaDrawRect(rect, srcW, srcH) {
   const { x: rx, y: ry, w: rw, h: rh } = rect;
   if (!srcW || !srcH || rw <= 0 || rh <= 0) {
     return { drawX: rx, drawY: ry, drawW: rw, drawH: rh };
   }
   const imgAspect = srcW / srcH;
   const boxAspect = rw / rh;
-  if (!forceContain && Math.abs(imgAspect - boxAspect) / Math.max(0.01, boxAspect) <= 0.045) {
-    return { drawX: rx, drawY: ry, drawW: rw, drawH: rh };
-  }
   let drawW = rw;
   let drawH = rh;
   let drawX = rx;
@@ -287,20 +283,20 @@ export function renderSubMediaIntoRect(ctx, img, sub, rect, showBadges = true, e
   ctx.save();
   ctx.beginPath();
   ctx.rect(rx, ry, rw, rh);
-  ctx.fillStyle = '#ffffff';
+  ctx.fillStyle = '#0f172a';
   ctx.fill();
   ctx.clip();
 
   const src = resolveTransformedSource(img, sub, ignoreCrop);
   const srcW = src ? src.naturalWidth || src.width || 0 : 0;
   const srcH = src ? src.naturalHeight || src.height || 0 : 0;
-  const drawRect = computeSubMediaDrawRect(rect, srcW, srcH, ignoreCrop);
+  const drawRect = computeSubMediaDrawRect(rect, srcW, srcH);
   const { drawX, drawY, drawW, drawH } = drawRect;
 
   if (src && srcW > 0 && srcH > 0) {
     ctx.drawImage(src, drawX, drawY, drawW, drawH);
   } else {
-    ctx.fillStyle = '#f1f5f9';
+    ctx.fillStyle = '#e2e8f0';
     ctx.fillRect(rx, ry, rw, rh);
     ctx.fillStyle = '#475569';
     ctx.font = '13px "Times New Roman", serif';
@@ -486,40 +482,17 @@ export function renderSubMediaIntoRect(ctx, img, sub, rect, showBadges = true, e
 }
 
 /**
- * Compute optimal high-DPI export pixel dimensions strictly matching `sub`'s post-crop/post-rotation aspect ratio.
+ * Bake a single SubMedia image (with its corner STEP X / P.X.Y / OK / NG tags & callouts) into PNG bytes.
  */
-export function computeAspectMatchedBakeDimensions(sub, targetHeightPx = 440) {
-  const dim = getEffectiveSubDimensions(sub);
-  const asp = Math.max(0.45, Math.min(3.0, dim.aspect || 4 / 3));
-  let h = targetHeightPx;
-  let w = Math.round(h * asp);
-  if (w > 920) {
-    w = 920;
-    h = Math.max(180, Math.round(w / asp));
-  } else if (w < 240) {
-    w = 240;
-    h = Math.min(760, Math.round(w / asp));
-  }
-  return { widthPx: w, heightPx: h };
-}
-
-/**
- * Bake a single SubMedia image (with its corner STEP X / P.X.Y / OK / NG tags & callouts) into PNG bytes
- * strictly locked to the photo's real aspect ratio (zero black bars!).
- */
-export async function bakeSingleSubMediaPngBytes(sub, widthPx = null, heightPx = null) {
-  const autoDim = computeAspectMatchedBakeDimensions(sub, 440);
-  const finalW = widthPx || autoDim.widthPx;
-  const finalH = heightPx || autoDim.heightPx;
-
+export async function bakeSingleSubMediaPngBytes(sub, widthPx = 560, heightPx = 380) {
   const canvas = document.createElement('canvas');
-  canvas.width = finalW;
-  canvas.height = finalH;
+  canvas.width = widthPx;
+  canvas.height = heightPx;
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, finalW, finalH);
+  ctx.fillRect(0, 0, widthPx, heightPx);
   const img = await loadImageElement(sub.imageDataUrl);
-  renderSubMediaIntoRect(ctx, img, sub, { x: 0, y: 0, w: finalW, h: finalH }, true, null);
+  renderSubMediaIntoRect(ctx, img, sub, { x: 0, y: 0, w: widthPx, h: heightPx }, true, null);
   const blob = await new Promise((res) => canvas.toBlob(res, 'image/png'));
   return new Uint8Array(await blob.arrayBuffer());
 }

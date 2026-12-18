@@ -234,12 +234,21 @@ test('Never print BOM Part Code (partCode) inside operation Floating TextBoxes w
   }
 });
 
-// 7. Aspect-Locked Photo Rectangles (VBA LockAspectRatio -> Zero Black Bars)
-test('Lock every Step photo and OK/NG photo strictly to its true aspect ratio on ISO B4 workspace', () => {
+// 7. Uniform Photo Slot Layout (`Mẫu MOI mới` Standard: aligned top slots, 68% 1-row cap, 56% 1-photo cap, uniform OK/NG stack)
+test('Maintain uniform aligned Step photo slots, 68% single-row vertical cap, and uniform OK/NG column slots', () => {
+  // Single photo alone on page -> capped to 56% usable width and <= 68% vertical height, anchored top-left
+  const stSingle = createStation('VI10');
+  const projSingle = createProject({ stations: [stSingle] });
+  addImageToStation(projSingle, stSingle.stationId, { naturalWidth: 1600, naturalHeight: 900 });
+  const pgSingle = solveStationPages(stSingle, projSingle)[0];
+  assert.ok(pgSingle.clusters[0].clusterRect.h <= 0.68 + 1e-6);
+  assert.ok(pgSingle.clusters[0].clusterRect.w < 0.60);
+  assert.equal(pgSingle.clusters[0].photoRects[0].rect.x, 0.012);
+  assert.equal(pgSingle.clusters[0].photoRects[0].rect.y, 0.016);
+
+  // Two merged photos (P.1.1 + P.1.2) with different raw dimensions + OK/NG -> uniform equal-width sibling slots & uniform OK/NG slots
   const st = createStation('ASSY10');
   const proj = createProject({ stations: [st] });
-
-  // Portrait 3:4 (0.75) + Wide 16:9 (1.7778) merged into Step 1, plus Square 1:1 OK photo
   const p1 = addImageToStation(proj, st.stationId, { naturalWidth: 900, naturalHeight: 1200 });
   addImageToStation(
     proj,
@@ -253,15 +262,28 @@ test('Lock every Step photo and OK/NG photo strictly to its true aspect ratio on
     { naturalWidth: 1000, naturalHeight: 1000 },
     { targetStepId: p1.step.stepId, role: 'OK_SAMPLE', params: { toolName: '' } }
   );
+  addImageToStation(
+    proj,
+    st.stationId,
+    { naturalWidth: 1280, naturalHeight: 720 },
+    { targetStepId: p1.step.stepId, role: 'NG_SAMPLE', params: { toolName: '' } }
+  );
 
   const pg = solveStationPages(st, proj)[0];
   const r0 = pg.clusters[0].photoRects[0].rect;
   const r1 = pg.clusters[0].photoRects[1].rect;
+  const tb = pg.clusters[0].textBoxRect;
   const rOk = pg.okNgRects[0].rect;
+  const rNg = pg.okNgRects[1].rect;
 
-  assert.ok(Math.abs((r0.w * pg.wsAspect) / r0.h - 0.75) < 1e-4);
-  assert.ok(Math.abs((r1.w * pg.wsAspect) / r1.h - 16 / 9) < 1e-4);
-  assert.ok(Math.abs((rOk.w * pg.wsAspect) / rOk.h - 1.0) < 1e-4);
+  assert.ok(Math.abs(r0.w - r1.w) < 1e-6, 'Sibling P.1.1 & P.1.2 slots must have equal width');
+  assert.ok(Math.abs(r0.h - r1.h) < 1e-6, 'Sibling P.1.1 & P.1.2 slots must have equal height');
+  assert.equal(r0.y, r1.y);
+  assert.equal(tb.x, r0.x);
+  assert.ok(Math.abs(tb.w - (r1.x + r1.w - r0.x)) < 1e-6, 'Floating TextBox must span exact P.1.1..P.1.2 width');
+  assert.equal(rOk.w, 0.275);
+  assert.equal(rNg.w, 0.275);
+  assert.ok(Math.abs(rOk.h - rNg.h) < 1e-6, 'OK & NG slots must share identical height');
 });
 
 // 8. R-Key 90° Rotation, Non-Destructive Crop, Annotation Coordinate Sync & Pin Resequencing

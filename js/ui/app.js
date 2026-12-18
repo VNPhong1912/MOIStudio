@@ -67,7 +67,6 @@ import {
   resolveTransformedSource,
   computeSubMediaDrawRect,
   getAnnotationHitRegions,
-  computeAspectMatchedBakeDimensions,
   drawHeaderLeftBrandAndCompliance,
   drawHeaderRightPpeIcons
 } from '../export/imageBaker.js';
@@ -2603,10 +2602,9 @@ function renderDraftingStage() {
           for (const pItem of cluster.photoRects) {
             const r = pItem.rect;
             const isAct = pItem.sub.subId === state.activeSubId;
-            const bakeDim = computeAspectMatchedBakeDimensions(pItem.sub, 420);
             floatingElements.push(
               `<canvas class="moi-floating-photo ${isAct ? 'active-sub' : ''} ${toolArmed ? 'tool-armed' : ''}"
-                 width="${bakeDim.widthPx}" height="${bakeDim.heightPx}"
+                 width="580" height="400"
                  style="left:${(r.x * 100).toFixed(2)}%; top:${(r.y * 100).toFixed(2)}%; width:${(r.w * 100).toFixed(2)}%; height:${(r.h * 100).toFixed(2)}%;"
                  data-step-id="${cluster.step.stepId}"
                  data-sub-id="${pItem.sub.subId}"></canvas>`
@@ -2634,10 +2632,9 @@ function renderDraftingStage() {
         for (const refItem of pg.okNgRects) {
           const r = refItem.rect;
           const isAct = refItem.sub.subId === state.activeSubId;
-          const refDim = computeAspectMatchedBakeDimensions(refItem.sub, 400);
           floatingElements.push(
             `<canvas class="moi-floating-photo ${isAct ? 'active-sub' : ''} ${toolArmed ? 'tool-armed' : ''}"
-               width="${refDim.widthPx}" height="${refDim.heightPx}"
+               width="560" height="380"
                style="left:${(r.x * 100).toFixed(2)}%; top:${(r.y * 100).toFixed(2)}%; width:${(r.w * 100).toFixed(2)}%; height:${(r.h * 100).toFixed(2)}%;"
                data-step-id="${refItem.stepId}"
                data-sub-id="${refItem.sub.subId}"></canvas>`

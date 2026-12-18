@@ -21,8 +21,8 @@ import {
 } from './imageBaker.js';
 
 const TOTAL_COLS = 19; // A..S (19 columns)
-const COL_WIDTH_CHARS = 10.4; // Uniform column width across A..S matching ISO B4 353:250 aspect ratio
-const COL_WIDTH_PT = 57.2; // Points per column for EMU anchor offset math (19 * 57.2 = 1086.8pt)
+const COL_WIDTH_CHARS = 9.8; // Uniform column width across A..S
+const COL_WIDTH_PT = 54.0; // Approx points per column for EMU anchor offset math
 const EMU_PER_PT = 12700;
 
 function escXml(str) {
@@ -323,7 +323,7 @@ function buildPictureAnchorXml(anc, rId, shapeId, name) {
       <xdr:pic>
         <xdr:nvPicPr>
           <xdr:cNvPr id="${shapeId}" name="${escXml(name)}"/>
-          <xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr>
+          <xdr:cNvPicPr><a:picLocks noChangeAspect="0"/></xdr:cNvPicPr>
         </xdr:nvPicPr>
         <xdr:blipFill>
           <a:blip r:embed="${rId}"/>
@@ -695,7 +695,7 @@ export async function exportProjectToXlsx(project) {
       // 3. Step Photo Shapes (<xdr:pic>) + Native Floating TextBoxes (<xdr:sp txBox="1">)
       for (const cluster of page.clusters) {
         for (const pItem of cluster.photoRects) {
-          const pngBytes = await bakeSingleSubMediaPngBytes(pItem.sub);
+          const pngBytes = await bakeSingleSubMediaPngBytes(pItem.sub, 580, 400);
           const imgName = `image${mediaCounter++}.png`;
           const rId = `rId${relIdx++}`;
           zipEntries.push({ path: `xl/media/${imgName}`, content: pngBytes });
@@ -724,9 +724,9 @@ export async function exportProjectToXlsx(project) {
         );
       }
 
-      // 4. Right-hand OK / NG Comparison Photo Shapes (aspect-locked, no TextBox)
+      // 4. Right-hand OK / NG Comparison Photo Shapes (no TextBox)
       for (const refItem of page.okNgRects) {
-        const pngBytes = await bakeSingleSubMediaPngBytes(refItem.sub);
+        const pngBytes = await bakeSingleSubMediaPngBytes(refItem.sub, 560, 380);
         const imgName = `image${mediaCounter++}.png`;
         const rId = `rId${relIdx++}`;
         zipEntries.push({ path: `xl/media/${imgName}`, content: pngBytes });
