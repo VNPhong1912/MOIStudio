@@ -1,9 +1,17 @@
 <!DOCTYPE html>
-<html lang="vi" data-theme="dark">
+<html lang="vi" data-theme="night">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MOIStudio — Cửa Sổ Thư Viện Nội Dung (Việt · Trung · Anh)</title>
+  <script>
+    try {
+      const savedTheme = localStorage.getItem('moi_studio_theme');
+      if (savedTheme === 'day' || savedTheme === 'night') {
+        document.documentElement.setAttribute('data-theme', savedTheme);
+      }
+    } catch {}
+  </script>
   <link rel="stylesheet" href="css/studio.css" />
 </head>
 <body class="standalone-lib-page">
