@@ -104,13 +104,16 @@ export function renderSubMediaIntoRect(ctx, img, sub, rect, showBadges = true) {
 
   const anns = sub.annotations || [];
 
-  // 1. Loupe Zoom Insets
+  // 1. Loupe Zoom Insets (Supports 3 progressive size/magnification levels: 1, 2, 3)
   for (const ann of anns.filter((a) => a.type === 'LOUPE')) {
     if (!img) continue;
     const cx = drawX + (ann.xPct ?? 0.5) * drawW;
     const cy = drawY + (ann.yPct ?? 0.5) * drawH;
-    const rSrcPct = ann.rPct ?? 0.085;
-    const loupeSize = Math.min(drawW, drawH) * 0.34;
+    const lvl = Math.max(1, Math.min(3, Number(ann.sizeLevel) || 1));
+    const sizeScale = lvl === 3 ? 0.47 : lvl === 2 ? 0.37 : 0.28;
+    const defaultRPct = lvl === 3 ? 0.054 : lvl === 2 ? 0.068 : 0.085;
+    const rSrcPct = ann.rPct ?? defaultRPct;
+    const loupeSize = Math.min(drawW, drawH) * sizeScale;
     const lx = (ann.xPct ?? 0.5) > 0.5 ? rx + 8 : rx + rw - loupeSize - 8;
     const ly = ry + rh - loupeSize - 8;
 
@@ -141,16 +144,21 @@ export function renderSubMediaIntoRect(ctx, img, sub, rect, showBadges = true) {
     ctx.strokeRect(lx, ly, loupeSize, loupeSize);
   }
 
-  // 2. Region Boxes (Cyan #00B0F0 frame + Orange #ED7D31 pointer arrow + optional Location tag, matching P.1.1!)
+  // 2. Region Boxes (Cyan #00B0F0 solid or dashed frame + Orange #ED7D31 pointer arrow + optional Location tag)
   for (const ann of anns.filter((a) => a.type === 'REGION_BOX')) {
     const bx = drawX + (ann.xPct ?? 0.2) * drawW;
     const by = drawY + (ann.yPct ?? 0.2) * drawH;
     const bw = Math.max(14, (ann.wPct ?? 0.15) * drawW);
     const bh = Math.max(14, (ann.hPct ?? 0.15) * drawH);
 
+    ctx.save();
+    if (ann.lineStyle === 'DASHED' || ann.dashed) {
+      ctx.setLineDash([8, 5]);
+    }
     ctx.strokeStyle = '#00b0f0';
     ctx.lineWidth = 3.2;
     ctx.strokeRect(bx, by, bw, bh);
+    ctx.restore();
 
     // Sleek orange pointer arrow approaching from bottom-left (or bottom-right if near left edge)
     const arrowStartX = bx > rx + 48 ? bx - 36 : bx + bw + 36;

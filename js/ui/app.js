@@ -1,19 +1,21 @@
 /**
  * app.js
- * MOIStudio 5-Zone Spatial Studio Controller (Layout 5 Approved Architecture)
+ * MOIStudio Pro Icon-First Spatial Controller (Layout 5 Refined Edition)
  * 100% Core Logic & OpenXML ISO B4 (A1:S55, 250x353mm) Export Preserved Untouched.
  *
- * 5 Spatial Zones:
- * 1. Top-Center Process Flow (A1..An, drag reorder, double-click rename, Ctrl+C/X/V, right-click menu)
- *    + Top-Right Compact Utilities (Thư viện, Day/Night, Cài đặt, Xuất .xlsx)
- * 2. Left Collapsible Global Input Asset Pool (shared across all stations, hover large preview,
- *    drag-and-drop onto MOI sheet / pill bar with strict First-Dragged-First-Placed ordering)
- * 3. Center Expansive ISO B4 MOI Sheet (Direct inline cell editing, canvas WYSIWYG annotation)
- * 4. Bottom Rounded-Pill Sequence Track (Conjoined capsules: drag reorder, drag+hold merge, press+hold split)
- * 5. Right Collapsible 2-Tab Dock:
- *    - Tab 1 (Công cụ): Main photo inspector activated on Left-Click
- *    - Tab 2 (Clipboard): Edited photo & station vault via Drag & Drop or Ctrl+C / Ctrl+X / Ctrl+V
- *    + Zero-Scroll Priority-Ordered Right-Click Context Menu directly on Photos
+ * Key UX Refinements:
+ * - Left Input Pool: Vertical 1-column priority; automatically shifts to 2 columns ONLY when full
+ * - Custom Frosted-Glass Pro Dropdowns (zero native OS <select> in main studio)
+ * - Pure Professional Vector Icon Toolbars & Context Menu:
+ *     * Select : Pointer cursor icon
+ *     * Box    : Square icon cycling OFF -> Solid Square (lần 1) -> Dashed Square (lần 2) -> OFF (Esc cancels)
+ *     * Number : Circle-1 numbered icon
+ *     * Loupe  : Magnifier icon cycling OFF -> Size 1 -> Size 2 -> Size 3 (max 3x) -> OFF (Esc cancels)
+ *     * OK / NG: Clean OK & NG badges (no "Mẫu" prefix)
+ * - Label Selection (Right Panel & Right-Click Menu):
+ *     * Strictly 2 suggested Labels on 1 row based on Station Family
+ *     * Custom Pro Dropdown directly underneath to pick any replacement Label
+ * - Manual STEP / P.X.Y structure controls placed at the very end (lowest priority, since auto-generated)
  */
 
 import {
@@ -30,6 +32,7 @@ import {
 
 import {
   uid,
+  SUB_ROLES,
   isOkNgRole,
   createProject,
   createStation,
@@ -66,40 +69,59 @@ const THEME_STORAGE_KEY = 'moi_studio_theme';
 const IDB_POOL_KEY = 'global_asset_pool_v1';
 const IDB_CLIP_KEY = 'global_clipboard_vault_v1';
 
-const FAMILY_SHORT_TABS = [
-  { id: 'INPUT', short: 'IN' },
-  { id: 'HI_DIP', short: 'DIP' },
-  { id: 'WAVE', short: 'WAVE' },
-  { id: 'VI_TU', short: 'VI' },
-  { id: 'ASSEMBLY', short: 'ASSY' },
-  { id: 'TEST', short: 'TEST' },
-  { id: 'PACKING', short: 'PACK' }
-];
+// Crisp Reusable Inline Vector SVGs
+const SVG_ICONS = {
+  cursor: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M4 3l7.2 17 2.6-7.4 7.4-2.6L4 3z"/></svg>`,
+  boxOff: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>`,
+  boxSolid: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>`,
+  boxDashed: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2" stroke-dasharray="3.6 2.6"/></svg>`,
+  number: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M10.5 9.5L12 8v8"/><line x1="10" y1="16" x2="14" y2="16"/></svg>`,
+  loupe: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.8"/><line x1="20.5" y1="20.5" x2="16" y2="16"/><line x1="11" y1="8.2" x2="11" y2="13.8"/><line x1="8.2" y1="11" x2="13.8" y2="11"/></svg>`,
+  undo: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>`,
+  tag: `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>`,
+  book: `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>`,
+  polarity: `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><line x1="8" y1="12" x2="12" y2="12"/><line x1="10" y1="10" x2="10" y2="14"/><line x1="14.5" y1="12" x2="17.5" y2="12"/></svg>`,
+  layers: `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>`,
+  station: `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/></svg>`,
+  chevDown: `<svg class="pro-dd-chev" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`,
+  check: `<svg class="pro-dd-check" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
+  copy: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
+  cut: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>`,
+  paste: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>`,
+  trash: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/></svg>`,
+  merge: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3"/></svg>`,
+  split: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`
+};
 
 const state = {
   project: null,
-  assetPool: [], // [{ assetId, fileName, imageDataUrl, naturalWidth, naturalHeight }]
-  clipboardVault: [], // [{ clipId, itemType: 'PHOTO'|'STATION', title, subtitle, thumbUrl, payload }]
-  poolFilter: 'ALL', // 'ALL' | 'UNUSED'
+  assetPool: [],
+  clipboardVault: [],
+  poolFilter: 'ALL',
   leftCollapsed: false,
   rightCollapsed: false,
-  rightTab: 'TOOLS', // 'TOOLS' | 'CLIPBOARD'
+  rightTab: 'TOOLS',
   manualDrawerOpen: false,
 
   activeStationId: null,
   activeStepId: null,
   activeSubId: null,
-  selectionFocus: 'PHOTO', // 'PHOTO' | 'STATION'
+  selectionFocus: 'PHOTO',
 
+  // Multi-Click Tool State Machine (ESC resets all back to SELECT / OFF)
   sheetTool: 'SELECT', // 'SELECT' | 'REGION_BOX' | 'SEQ_PIN' | 'LOUPE'
+  boxLineStyle: 'OFF', // 'OFF' | 'SOLID' | 'DASHED'
+  loupeLevel: 0, // 0 | 1 | 2 | 3
+
   renamingStationId: null,
   pendingSheetGlide: null,
   zoomPct: 86,
 
-  ctxPhotoTarget: null, // { stepId, subId, familyTab }
+  ctxPhotoTarget: null,
   ctxStationId: null,
+  activeDropdownTrigger: null,
 
-  dragPayload: null, // { kind: 'POOL_ASSET'|'CLIPBOARD_ITEM'|'STATION_PILL'|'TOP_STATION', ... }
+  dragPayload: null,
   mergeHoverStepId: null,
   mergeArmedStepId: null,
 
@@ -124,7 +146,7 @@ function showToast(msg) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     el.hidden = true;
-  }, 2200);
+  }, 1900);
 }
 
 function escapeHtml(str) {
@@ -202,9 +224,7 @@ async function hydratePoolsFromIdb() {
     const loadedPool = [];
     for (const m of poolMeta) {
       const url = await idbGet('images', `pool_${m.assetId}`);
-      if (url) {
-        loadedPool.push({ ...m, imageDataUrl: url });
-      }
+      if (url) loadedPool.push({ ...m, imageDataUrl: url });
     }
     state.assetPool = loadedPool;
 
@@ -256,9 +276,7 @@ function seedAssetPoolFromProjectIfEmpty(project) {
       }
     }
   }
-  if (state.assetPool.length > 0) {
-    schedulePoolSave();
-  }
+  if (state.assetPool.length > 0) schedulePoolSave();
 }
 
 function getActiveStation() {
@@ -289,10 +307,10 @@ function ensureValidSelection() {
 }
 
 function computeFitZoomPct() {
-  const leftW = state.leftCollapsed ? 44 : 184;
-  const rightW = state.rightCollapsed ? 44 : 266;
-  const availW = Math.max(420, window.innerWidth - leftW - rightW - 72);
-  const availH = Math.max(320, window.innerHeight - 132);
+  const leftW = state.leftCollapsed ? 42 : 174;
+  const rightW = state.rightCollapsed ? 42 : 256;
+  const availW = Math.max(420, window.innerWidth - leftW - rightW - 70);
+  const availH = Math.max(320, window.innerHeight - 128);
   const raw = Math.floor(Math.min(availW / 1120, availH / 793) * 100);
   return Math.max(48, Math.min(115, raw));
 }
@@ -385,7 +403,323 @@ function generateNextStationCode(baseCode = null) {
   return `A${idx}`;
 }
 
-// ================= DEEP CLONE & ARBITRARY STEP MERGE HELPERS =================
+// ================= CUSTOM PRO FROSTED-GLASS DROPDOWN ENGINE =================
+function closeProDropdown() {
+  const portal = document.getElementById('proDropdownPortal');
+  if (portal) portal.hidden = true;
+  if (state.activeDropdownTrigger) {
+    state.activeDropdownTrigger.classList.remove('is-open');
+    state.activeDropdownTrigger = null;
+  }
+}
+
+/**
+ * Mounts a custom Frosted-Glass Pro Dropdown inside `hostEl`.
+ * groups: [{ groupLabel?: string, items: [{ value, label }] }]
+ */
+function mountProDropdown(hostEl, { iconSvg, displayText, hasOverride = false, groups, selectedValue, searchable = false, onSelect }) {
+  if (!hostEl) return;
+
+  hostEl.innerHTML = `
+    <button type="button" class="pro-dd-trigger ${hasOverride ? 'has-override' : ''}">
+      <span class="pro-dd-lead">
+        ${iconSvg || ''}
+        <span class="pro-dd-text">${escapeHtml(displayText)}</span>
+      </span>
+      ${SVG_ICONS.chevDown}
+    </button>
+  `;
+
+  const triggerBtn = hostEl.querySelector('.pro-dd-trigger');
+  triggerBtn.onclick = (e) => {
+    e.stopPropagation();
+    const portal = document.getElementById('proDropdownPortal');
+    if (state.activeDropdownTrigger === triggerBtn && !portal.hidden) {
+      closeProDropdown();
+      return;
+    }
+
+    closeProDropdown();
+    state.activeDropdownTrigger = triggerBtn;
+    triggerBtn.classList.add('is-open');
+
+    const renderList = (query = '') => {
+      const q = query.trim().toLowerCase();
+      const htmlParts = [];
+      for (const grp of groups) {
+        const matched = grp.items.filter((it) => !q || it.label.toLowerCase().includes(q));
+        if (matched.length === 0) continue;
+        if (grp.groupLabel) {
+          htmlParts.push(`<div class="pro-dd-group-hdr">${escapeHtml(grp.groupLabel)}</div>`);
+        }
+        for (const it of matched) {
+          const isSel = it.value === selectedValue;
+          htmlParts.push(`
+            <button type="button" class="pro-dd-item ${isSel ? 'selected' : ''}" data-dd-val="${escapeHtml(it.value)}">
+              <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(it.label)}</span>
+              ${isSel ? SVG_ICONS.check : ''}
+            </button>
+          `);
+        }
+      }
+      return htmlParts.length > 0
+        ? htmlParts.join('')
+        : `<div style="padding:8px; text-align:center; color:var(--text-muted); font-size:11px;">Không tìm thấy</div>`;
+    };
+
+    portal.innerHTML = `
+      ${searchable ? `<input id="proDdSearchInput" class="pro-dd-search" type="text" placeholder="Tìm nhanh..." />` : ''}
+      <div id="proDdListHost" class="pro-dd-list">${renderList('')}</div>
+    `;
+    portal.hidden = false;
+
+    const bindItems = () => {
+      portal.querySelectorAll('[data-dd-val]').forEach((itemBtn) => {
+        itemBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          const val = itemBtn.dataset.ddVal;
+          closeProDropdown();
+          onSelect?.(val);
+        };
+      });
+    };
+    bindItems();
+
+    const searchInp = portal.querySelector('#proDdSearchInput');
+    if (searchInp) {
+      searchInp.onclick = (ev) => ev.stopPropagation();
+      searchInp.oninput = () => {
+        portal.querySelector('#proDdListHost').innerHTML = renderList(searchInp.value);
+        bindItems();
+      };
+      setTimeout(() => searchInp.focus(), 10);
+    }
+
+    // Smart Viewport Clamping & Auto-Flip Upward
+    const rect = triggerBtn.getBoundingClientRect();
+    const pw = Math.max(rect.width, 224);
+    portal.style.width = `${pw}px`;
+    const ph = portal.offsetHeight || 220;
+    const left = Math.max(8, Math.min(window.innerWidth - pw - 8, rect.left));
+    const spaceBelow = window.innerHeight - rect.bottom - 10;
+    const top = spaceBelow >= ph || rect.top < ph ? rect.bottom + 5 : Math.max(8, rect.top - ph - 5);
+
+    portal.style.left = `${left}px`;
+    portal.style.top = `${top}px`;
+  };
+}
+
+// ================= MULTI-CLICK ICON TOOL STATE MACHINE & 2 SUGGESTED LABELS =================
+function resetActiveDrawingTools(silent = true) {
+  const wasActive = state.sheetTool !== 'SELECT' || state.dragBox !== null;
+  state.dragBox = null;
+  state.sheetTool = 'SELECT';
+  state.boxLineStyle = 'OFF';
+  state.loupeLevel = 0;
+  syncAllToolIconStrips();
+  document.querySelectorAll('.moi-floating-photo').forEach((cvs) => cvs.classList.remove('tool-armed'));
+  if (!silent && wasActive) {
+    showToast('Đã hủy công cụ (Esc)');
+  }
+}
+
+function cycleRegionBoxTool() {
+  if (state.sheetTool !== 'REGION_BOX' || state.boxLineStyle === 'OFF') {
+    state.sheetTool = 'REGION_BOX';
+    state.boxLineStyle = 'SOLID';
+    state.loupeLevel = 0;
+    showToast('Khoanh nét liền (Bấm lần 2: Nét đứt · Esc: Hủy)');
+  } else if (state.boxLineStyle === 'SOLID') {
+    state.sheetTool = 'REGION_BOX';
+    state.boxLineStyle = 'DASHED';
+    showToast('Khoanh nét đứt (Esc: Hủy)');
+  } else {
+    resetActiveDrawingTools(true);
+  }
+  syncAllToolIconStrips();
+}
+
+function toggleSeqPinTool() {
+  if (state.sheetTool === 'SEQ_PIN') {
+    resetActiveDrawingTools(true);
+  } else {
+    state.sheetTool = 'SEQ_PIN';
+    state.boxLineStyle = 'OFF';
+    state.loupeLevel = 0;
+    showToast('Đánh số thứ tự (Esc: Hủy)');
+  }
+  syncAllToolIconStrips();
+}
+
+function cycleLoupeTool(targetSub = getActiveSub()) {
+  if (state.sheetTool !== 'LOUPE' || state.loupeLevel === 0) {
+    state.sheetTool = 'LOUPE';
+    state.loupeLevel = 1;
+    state.boxLineStyle = 'OFF';
+  } else if (state.loupeLevel < 3) {
+    state.loupeLevel += 1;
+  } else {
+    resetActiveDrawingTools(true);
+    syncAllToolIconStrips();
+    return;
+  }
+
+  // If the active photo already has a Loupe as its most recent annotation, scale it live up to 3x too!
+  if (targetSub && Array.isArray(targetSub.annotations) && targetSub.annotations.length > 0) {
+    const lastAnn = targetSub.annotations[targetSub.annotations.length - 1];
+    if (lastAnn.type === 'LOUPE') {
+      lastAnn.sizeLevel = state.loupeLevel;
+      delete lastAnn.rPct;
+      scheduleSave();
+      renderDraftingStage();
+    }
+  }
+
+  showToast(`Kính lúp cỡ ${state.loupeLevel}/3 (Bấm tiếp tăng cỡ · Esc: Hủy)`);
+  syncAllToolIconStrips();
+}
+
+function toggleOkNgRole(step, sub, targetRole) {
+  if (!step || !sub) return;
+  if (sub.role === targetRole) {
+    sub.role = step.subItems[0]?.subId === sub.subId ? 'PRIMARY_ACTION' : 'CHAINED_ACTION';
+  } else {
+    sub.role = targetRole;
+  }
+  reindexProject(state.project);
+  step.manualTextOverride = null;
+  scheduleSave();
+  renderAll();
+}
+
+function buildToolIconStripHtml(sub, withUndo = false) {
+  const isSelect = state.sheetTool === 'SELECT';
+  const isBox = state.sheetTool === 'REGION_BOX' && state.boxLineStyle !== 'OFF';
+  const isNum = state.sheetTool === 'SEQ_PIN';
+  const isLoupe = state.sheetTool === 'LOUPE' && state.loupeLevel > 0;
+  const isOk = sub?.role === 'OK_SAMPLE';
+  const isNg = sub?.role === 'NG_SAMPLE';
+
+  const boxIcon =
+    !isBox
+      ? SVG_ICONS.boxOff
+      : state.boxLineStyle === 'DASHED'
+      ? `${SVG_ICONS.boxDashed}<span class="tool-pip">--</span>`
+      : `${SVG_ICONS.boxSolid}<span class="tool-pip">—</span>`;
+
+  const loupeIcon = isLoupe
+    ? `${SVG_ICONS.loupe}<span class="tool-pip">${state.loupeLevel}×</span>`
+    : SVG_ICONS.loupe;
+
+  return `
+    <button type="button" class="tool-icon-tile ${isSelect ? 'active' : ''}" data-icon-act="SELECT" title="Chọn / Di chuyển">
+      ${SVG_ICONS.cursor}
+    </button>
+    <button type="button" class="tool-icon-tile ${isBox ? 'active' : ''}" data-icon-act="BOX" title="Khoanh vùng (Lần 1: Nét liền · Lần 2: Nét đứt · Esc: Hủy)">
+      ${boxIcon}
+    </button>
+    <button type="button" class="tool-icon-tile ${isNum ? 'active' : ''}" data-icon-act="NUM" title="Đánh số thứ tự (Esc: Hủy)">
+      ${SVG_ICONS.number}
+    </button>
+    <button type="button" class="tool-icon-tile ${isLoupe ? 'active' : ''}" data-icon-act="LOUPE" title="Kính lúp (Bấm tối đa 3 lần tăng cỡ 1× -> 3× · Esc: Hủy)">
+      ${loupeIcon}
+    </button>
+    <button type="button" class="tool-icon-tile ok-tile ${isOk ? 'active' : ''}" data-icon-act="OK" title="Đánh dấu OK">
+      OK
+    </button>
+    <button type="button" class="tool-icon-tile ng-tile ${isNg ? 'active' : ''}" data-icon-act="NG" title="Đánh dấu NG">
+      NG
+    </button>
+    ${
+      withUndo
+        ? `<button type="button" class="tool-icon-tile" data-icon-act="UNDO" title="Hoàn tác dấu vừa vẽ">${SVG_ICONS.undo}</button>`
+        : ''
+    }
+  `;
+}
+
+function wireToolIconStripEvents(containerEl, step, sub) {
+  if (!containerEl) return;
+  containerEl.querySelectorAll('[data-icon-act]').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const act = btn.dataset.iconAct;
+      if (act === 'SELECT') resetActiveDrawingTools(true);
+      else if (act === 'BOX') cycleRegionBoxTool();
+      else if (act === 'NUM') toggleSeqPinTool();
+      else if (act === 'LOUPE') cycleLoupeTool(sub);
+      else if (act === 'OK') {
+        closeContextMenus();
+        toggleOkNgRole(step, sub, 'OK_SAMPLE');
+      } else if (act === 'NG') {
+        closeContextMenus();
+        toggleOkNgRole(step, sub, 'NG_SAMPLE');
+      } else if (act === 'UNDO') {
+        if (sub && Array.isArray(sub.annotations) && sub.annotations.length > 0) {
+          sub.annotations.pop();
+          scheduleSave();
+          renderAll();
+        }
+      }
+    };
+  });
+}
+
+function syncAllToolIconStrips() {
+  const station = getActiveStation();
+  const step = getActiveStep(station);
+  const sub = getActiveSub(step);
+
+  const rightBar = document.getElementById('rightToolIconBar');
+  if (rightBar && sub) {
+    rightBar.innerHTML = buildToolIconStripHtml(sub, false);
+    wireToolIconStripEvents(rightBar, step, sub);
+  }
+
+  const ctxBar = document.getElementById('ctxTopIconBar');
+  if (ctxBar && state.ctxPhotoTarget) {
+    const cStep = station?.steps.find((s) => s.stepId === state.ctxPhotoTarget.stepId);
+    const cSub = cStep?.subItems.find((m) => m.subId === state.ctxPhotoTarget.subId);
+    if (cStep && cSub) {
+      ctxBar.innerHTML = buildToolIconStripHtml(cSub, true);
+      wireToolIconStripEvents(ctxBar, cStep, cSub);
+    }
+  }
+
+  document.querySelectorAll('.moi-floating-photo').forEach((cvs) => {
+    cvs.classList.toggle('tool-armed', state.sheetTool !== 'SELECT');
+  });
+}
+
+/**
+ * Returns strictly the top 2 suggested Action Labels based on the Station's Family/Label,
+ * plus grouped items for the Pro Replacement Dropdown directly underneath.
+ */
+function buildTwoSuggestionsAndDropdownGroups(station) {
+  const fam = station?.family || 'ASSEMBLY';
+  const { primary, others } = getActionLabelsForFamily(fam, state.project);
+  const topTwo = primary.slice(0, 2);
+  const famName = STATION_FAMILIES[fam]?.nameVi || fam;
+
+  const otherGroupsMap = new Map();
+  for (const item of others) {
+    const gName = STATION_FAMILIES[item.family]?.nameVi || item.family;
+    if (!otherGroupsMap.has(gName)) otherGroupsMap.set(gName, []);
+    otherGroupsMap.get(gName).push({ value: item.id, label: item.shortName.vi });
+  }
+
+  const groups = [
+    {
+      groupLabel: famName,
+      items: primary.map((a) => ({ value: a.id, label: a.shortName.vi }))
+    },
+    ...[...otherGroupsMap.entries()].map(([groupLabel, items]) => ({ groupLabel, items }))
+  ];
+
+  return { topTwo, groups };
+}
+
+// ================= DEEP CLONE & CLIPBOARD HELPERS =================
 function deepCloneSubMedia(sub) {
   const cloned = structuredClone(sub);
   cloned.subId = uid('sub');
@@ -455,16 +789,10 @@ function placePoolAssetIntoStation(asset, targetStepId = null) {
     state.selectionFocus = 'PHOTO';
     scheduleSave();
     renderAll();
-    showToast(
-      targetStepId
-        ? `Đã gộp ảnh vào Step ${res.step.stepNo} (${res.sub.badge})`
-        : `Đã xếp ảnh vào ${station.stationCode} -> ${res.sub.badge}`
-    );
   }
   return res;
 }
 
-// ================= CLIPBOARD VAULT (CTRL+C / CTRL+X / CTRL+V & DRAG-DROP) =================
 function savePhotoToClipboard(step, sub, isCut = false) {
   const station = getActiveStation();
   if (!station || !step || !sub) return;
@@ -478,12 +806,15 @@ function savePhotoToClipboard(step, sub, isCut = false) {
     clipId: uid('clip'),
     itemType: 'PHOTO',
     title: `${lbl.shortName.vi}${locs ? ` (${locs})` : ''}`,
-    subtitle: `${ctVal}s · ${isOkNgRole(sub.role) ? sub.badge : 'Ảnh đã sửa'}${annCount ? ` · ${annCount} dấu` : ''}`,
+    subtitle: `${ctVal}s${annCount ? ` · ${annCount} dấu` : ''}`,
     thumbUrl: sub.imageDataUrl || '',
     payload: {
       sub: deepCloneSubMedia(sub),
       stepCtManualSec: step.subItems.length === 1 ? step.ctManualSec : null,
-      manualTextOverride: step.subItems.length === 1 && step.manualTextOverride ? structuredClone(step.manualTextOverride) : null
+      manualTextOverride:
+        step.subItems.length === 1 && step.manualTextOverride
+          ? structuredClone(step.manualTextOverride)
+          : null
     }
   };
 
@@ -499,7 +830,7 @@ function savePhotoToClipboard(step, sub, isCut = false) {
 
   schedulePoolSave();
   renderAll();
-  showToast(isCut ? 'Đã Cắt (Ctrl+X) ảnh đã sửa vào Clipboard' : 'Đã lưu ảnh đã sửa vào Clipboard');
+  showToast(isCut ? 'Đã cắt vào Clipboard' : 'Đã lưu vào Clipboard');
 }
 
 function saveStationToClipboard(station, isCut = false) {
@@ -509,7 +840,7 @@ function saveStationToClipboard(station, isCut = false) {
     clipId: uid('clip'),
     itemType: 'STATION',
     title: `Trạm ${station.stationCode}`,
-    subtitle: `${station.steps.length} Step · ${station.hc || 1}OP · ${metrics.effectiveCtSec}s`,
+    subtitle: `${station.steps.length} Step · ${metrics.effectiveCtSec}s`,
     thumbUrl: station.steps[0]?.subItems?.[0]?.imageDataUrl || '',
     payload: deepCloneStation(station)
   };
@@ -526,11 +857,7 @@ function saveStationToClipboard(station, isCut = false) {
 
   schedulePoolSave();
   renderAll();
-  showToast(
-    isCut
-      ? `Đã Cắt (Ctrl+X) công đoạn ${station.stationCode} vào Clipboard`
-      : `Đã sao chép công đoạn ${station.stationCode} vào Clipboard`
-  );
+  showToast(isCut ? `Đã cắt trạm ${station.stationCode}` : `Đã sao chép trạm ${station.stationCode}`);
 }
 
 function pasteClipboardItem(clipItem, targetStepId = null) {
@@ -548,13 +875,12 @@ function pasteClipboardItem(clipItem, targetStepId = null) {
     ensureValidSelection();
     scheduleSave();
     renderAll();
-    showToast(`Đã dán công đoạn ${newSt.stationCode} đầy đủ thuộc tính`);
+    showToast(`Đã dán trạm ${newSt.stationCode}`);
     return;
   }
 
   const station = getActiveStation();
   if (!station || !clipItem.payload?.sub) return;
-
   const clonedSub = deepCloneSubMedia(clipItem.payload.sub);
 
   if (targetStepId) {
@@ -568,7 +894,6 @@ function pasteClipboardItem(clipItem, targetStepId = null) {
       state.selectionFocus = 'PHOTO';
       scheduleSave();
       renderAll();
-      showToast(`Đã dán gộp ảnh vào Step ${dstStep.stepNo} (${clonedSub.badge})`);
       return;
     }
   }
@@ -587,7 +912,6 @@ function pasteClipboardItem(clipItem, targetStepId = null) {
   state.selectionFocus = 'PHOTO';
   scheduleSave();
   renderAll();
-  showToast(`Đã dán ảnh đã sửa vào ${station.stationCode} -> ${clonedSub.badge}`);
 }
 
 // ================= HOVER MAGNIFIED LOUPE PREVIEW =================
@@ -658,8 +982,8 @@ function openFloatingLocationPopup(boxAnn, sub, screenX, screenY, onCommitted) {
   const btnApply = document.getElementById('btnApplySheetLoc');
   const btnSkip = document.getElementById('btnSkipSheetLoc');
 
-  const clampedX = Math.max(12, Math.min(window.innerWidth - 244, screenX - 30));
-  const clampedY = Math.max(58, Math.min(window.innerHeight - 135, screenY + 12));
+  const clampedX = Math.max(12, Math.min(window.innerWidth - 238, screenX - 30));
+  const clampedY = Math.max(56, Math.min(window.innerHeight - 130, screenY + 12));
   popup.style.left = `${clampedX}px`;
   popup.style.top = `${clampedY}px`;
   popup.hidden = false;
@@ -699,8 +1023,9 @@ function openFloatingLocationPopup(boxAnn, sub, screenX, screenY, onCommitted) {
   btnSkip.onclick = () => commit('');
 }
 
-// ================= ZERO-SCROLL PRIORITY-ORDERED RIGHT-CLICK PHOTO CONTEXT MENU =================
+// ================= ALL-ICON ZERO-SCROLL RIGHT-CLICK PHOTO CONTEXT MENU =================
 function closeContextMenus() {
+  closeProDropdown();
   const pm = document.getElementById('photoContextMenu');
   const sm = document.getElementById('stationContextMenu');
   if (pm) pm.hidden = true;
@@ -719,22 +1044,15 @@ function openPhotoContextMenu(clientX, clientY, step, sub) {
   state.activeStepId = step.stepId;
   state.activeSubId = sub.subId;
   state.selectionFocus = 'PHOTO';
-
-  const activeLbl = findActionLabelById(sub.actionLabelId, state.project);
-  state.ctxPhotoTarget = {
-    stepId: step.stepId,
-    subId: sub.subId,
-    familyTab: activeLbl?.family || station.family || 'ASSEMBLY'
-  };
+  state.ctxPhotoTarget = { stepId: step.stepId, subId: sub.subId };
 
   renderPhotoContextMenuContent();
 
   const menu = document.getElementById('photoContextMenu');
   menu.hidden = false;
 
-  // Measure and clamp strictly inside viewport so user NEVER has to scroll!
-  const mw = menu.offsetWidth || 332;
-  const mh = menu.offsetHeight || 310;
+  const mw = menu.offsetWidth || 306;
+  const mh = menu.offsetHeight || 226;
   const x = Math.max(10, Math.min(window.innerWidth - mw - 10, clientX + 6));
   const y = Math.max(52, Math.min(window.innerHeight - mh - 10, clientY + 6));
   menu.style.left = `${x}px`;
@@ -760,11 +1078,11 @@ function renderPhotoContextMenuContent() {
 
   const stepIdx = station.steps.findIndex((s) => s.stepId === step.stepId);
   const canSplit = step.subItems.length > 1;
-  const canMergePrev = !canSplit && stepIdx > 0;
+  const canMergePrev = stepIdx > 0;
 
-  const famTab = target.familyTab || station.family || 'ASSEMBLY';
-  const { primary } = getActionLabelsForFamily(famTab, state.project);
-  const visibleLabels = primary.slice(0, 6); // Max 6 in 2x3 grid -> zero vertical overflow!
+  const { topTwo, groups } = buildTwoSuggestionsAndDropdownGroups(station);
+  const activeLbl = findActionLabelById(sub.actionLabelId, state.project);
+  const isInTopTwo = topTwo.some((a) => a.id === sub.actionLabelId);
 
   const locsStr = Array.isArray(sub.params.locations)
     ? sub.params.locations.join(', ')
@@ -772,120 +1090,91 @@ function renderPhotoContextMenuContent() {
   const effCt = computeStepCtSec(step, state.project);
 
   menu.innerHTML = `
-    <div class="ctx-hdr">
-      <span>Ảnh ${escapeHtml(sub.badge)} · Step ${step.stepNo}</span>
-      <div class="inline-row">
-        <button type="button" class="micro-link-btn" id="ctxJumpLib">Thư viện ↗</button>
-        <button type="button" class="micro-link-btn" id="ctxCloseBtn">✕</button>
-      </div>
+    <!-- 1. TOP PRIORITY: ALL-ICON TOOL BAR (Select · Solid/Dashed Box · Number · Loupe 1x..3x · OK · NG · Undo) -->
+    <div id="ctxTopIconBar" class="ctx-icon-bar">
+      ${buildToolIconStripHtml(sub, true)}
     </div>
 
-    <!-- PRIORITY 1A: Direct Photo Markup Tools -->
-    <div class="ctx-grid-4">
-      <button type="button" class="ctx-btn ${state.sheetTool === 'REGION_BOX' ? 'active' : ''}" data-ctx-tool="REGION_BOX">Khoanh</button>
-      <button type="button" class="ctx-btn ${state.sheetTool === 'SEQ_PIN' ? 'active' : ''}" data-ctx-tool="SEQ_PIN">Số ①②</button>
-      <button type="button" class="ctx-btn ${state.sheetTool === 'LOUPE' ? 'active' : ''}" data-ctx-tool="LOUPE">Kính lúp</button>
-      <button type="button" class="ctx-btn" id="ctxUndoMark">↶ Xóa dấu</button>
-    </div>
-
-    <!-- PRIORITY 1B: Photo Role (STEP / P.X.Y / OK / NG) -->
-    <div class="ctx-grid-4">
-      <button type="button" class="ctx-btn ${sub.role === 'PRIMARY_ACTION' ? 'active' : ''}" data-ctx-role="PRIMARY_ACTION">Chính</button>
-      <button type="button" class="ctx-btn ${sub.role === 'CHAINED_ACTION' ? 'active' : ''}" data-ctx-role="CHAINED_ACTION">P.X.Y</button>
-      <button type="button" class="ctx-btn ${sub.role === 'OK_SAMPLE' ? 'ok-active' : ''}" data-ctx-role="OK_SAMPLE">Mẫu OK</button>
-      <button type="button" class="ctx-btn ${sub.role === 'NG_SAMPLE' ? 'ng-active' : ''}" data-ctx-role="NG_SAMPLE">Mẫu NG</button>
-    </div>
-
-    <!-- PRIORITY 2: Fast Zero-Scroll Action Label Picker (7 Family Micro-Tabs + 2-Col Grid) -->
-    <div class="ctx-fam-tabs">
-      ${FAMILY_SHORT_TABS.map(
-        (f) =>
-          `<button type="button" class="ctx-fam-tab ${f.id === famTab ? 'active' : ''}" data-ctx-fam="${f.id}">${f.short}</button>`
-      ).join('')}
-    </div>
-    <div class="ctx-label-grid">
-      ${visibleLabels
+    <!-- 2. LABEL PRIORITY: STRICTLY 2 SUGGESTED STATION LABELS (1 ROW) + PRO DROPDOWN BELOW -->
+    <div class="suggested-2col">
+      ${topTwo
         .map(
           (a) =>
-            `<button type="button" class="ctx-btn ${a.id === sub.actionLabelId ? 'active' : ''}" data-ctx-lbl="${a.id}" title="${escapeHtml(a.shortName.vi)}">${escapeHtml(a.shortName.vi)}</button>`
+            `<button type="button" class="sug-lbl-btn ${a.id === sub.actionLabelId ? 'active' : ''}" data-ctx-sug="${a.id}" title="${escapeHtml(a.shortName.vi)}">${escapeHtml(a.shortName.vi)}</button>`
         )
         .join('')}
     </div>
+    <div class="ctx-label-row-wrap">
+      <div id="ctxLabelProDropdown"></div>
+      <button type="button" class="icon-sq-btn" id="ctxOpenLibBtn" title="Mở Thư viện 3 ngôn ngữ">${SVG_ICONS.book}</button>
+    </div>
 
-    <!-- PRIORITY 3: Quick Inline Location, C.T Stepper & BOM P/N -->
+    <!-- 3. QUICK DATA: ICON-PREFIXED LOCATION · C.T · BOM P/N -->
     <div class="ctx-inline-inputs">
-      <input id="ctxLocInp" class="ctx-mini-inp" type="text" placeholder="Vị trí (CN1...)" value="${escapeHtml(locsStr)}" title="Vị trí linh kiện / thao tác" />
-      <div class="ctx-ct-stepper" title="Cycle Time (giây)">
+      <label class="icon-input-box" title="Vị trí (CN1, EC2...)">
+        <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="7"/><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/></svg>
+        <input id="ctxLocInp" type="text" placeholder="CN1..." value="${escapeHtml(locsStr)}" />
+      </label>
+      <div class="ctx-ct-stepper" title="Cycle Time (Giây)">
         <button type="button" id="ctxCtMinus">−</button>
         <span id="ctxCtVal">${effCt}s</span>
         <button type="button" id="ctxCtPlus">+</button>
       </div>
-      <input id="ctxPnInp" class="ctx-mini-inp" type="text" placeholder="Mã P/N..." value="${escapeHtml(sub.params.partCode || '')}" title="Mã liệu BOM P/N" />
+      <label class="icon-input-box" title="Mã liệu P/N">
+        <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="8" y1="8" x2="8" y2="16"/><line x1="14" y1="8" x2="14" y2="16"/></svg>
+        <input id="ctxPnInp" type="text" placeholder="P/N..." value="${escapeHtml(sub.params.partCode || '')}" />
+      </label>
     </div>
 
-    <!-- PRIORITY 4: Merge/Split, Clipboard Copy/Cut/Paste & Delete -->
-    <div class="ctx-footer-bar">
-      <button type="button" class="ctx-btn" id="ctxMergeOrSplit" ${!canSplit && !canMergePrev ? 'disabled style="opacity:0.4;"' : ''}>
-        ${canSplit ? '↱ Tách' : '↳ Gộp'}
-      </button>
-      <button type="button" class="ctx-btn" id="ctxCopyBtn" title="Ctrl+C">Copy</button>
-      <button type="button" class="ctx-btn" id="ctxCutBtn" title="Ctrl+X">Cut</button>
-      <button type="button" class="ctx-btn" id="ctxPasteBtn" ${state.clipboardVault.length === 0 ? 'disabled style="opacity:0.4;"' : ''} title="Ctrl+V">Dán</button>
-      <button type="button" class="ctx-btn danger-txt" id="ctxDelBtn">Xóa</button>
+    <!-- 4. BOTTOM ICON BAR: CLIPBOARD & DELETE + MANUAL STEP / P.X.Y OVERRIDE PLACED LAST -->
+    <div class="ctx-bottom-icons">
+      <div class="ctx-icon-cluster">
+        <button type="button" class="icon-sq-btn" id="ctxCopyBtn" title="Sao chép (Ctrl+C)">${SVG_ICONS.copy}</button>
+        <button type="button" class="icon-sq-btn" id="ctxCutBtn" title="Cắt (Ctrl+X)">${SVG_ICONS.cut}</button>
+        <button type="button" class="icon-sq-btn" id="ctxPasteBtn" ${state.clipboardVault.length === 0 ? 'disabled' : ''} title="Dán (Ctrl+V)">${SVG_ICONS.paste}</button>
+        <button type="button" class="icon-sq-btn danger-txt" id="ctxDelBtn" title="Xóa ảnh">${SVG_ICONS.trash}</button>
+      </div>
+
+      <!-- Manual STEP / P.X.Y Override placed dead-last (since auto-generated) -->
+      <div class="ctx-icon-cluster">
+        <button type="button" class="icon-sq-btn" id="ctxManualMergeBtn" ${!canMergePrev ? 'disabled' : ''} title="Gộp thủ công thành P.X.Y (vào Step trước)">${SVG_ICONS.merge}</button>
+        <button type="button" class="icon-sq-btn" id="ctxManualSplitBtn" ${!canSplit ? 'disabled' : ''} title="Tách thủ công thành Step riêng">${SVG_ICONS.split}</button>
+      </div>
     </div>
   `;
 
-  menu.querySelector('#ctxCloseBtn').onclick = () => closeContextMenus();
-  menu.querySelector('#ctxJumpLib').onclick = (e) => {
+  wireToolIconStripEvents(menu.querySelector('#ctxTopIconBar'), step, sub);
+
+  menu.querySelectorAll('[data-ctx-sug]').forEach((btn) => {
+    btn.onclick = () => {
+      applyActionLabelToSubMedia(state.project, sub, btn.dataset.ctxSug);
+      step.manualTextOverride = null;
+      scheduleSave();
+      closeContextMenus();
+      renderAll();
+    };
+  });
+
+  mountProDropdown(menu.querySelector('#ctxLabelProDropdown'), {
+    iconSvg: SVG_ICONS.tag,
+    displayText: isInTopTwo ? 'Chọn Label khác...' : activeLbl.shortName.vi,
+    hasOverride: !isInTopTwo,
+    groups,
+    selectedValue: sub.actionLabelId,
+    searchable: true,
+    onSelect: (newLabelId) => {
+      applyActionLabelToSubMedia(state.project, sub, newLabelId);
+      step.manualTextOverride = null;
+      scheduleSave();
+      closeContextMenus();
+      renderAll();
+    }
+  });
+
+  menu.querySelector('#ctxOpenLibBtn').onclick = (e) => {
     closeContextMenus();
     openLibraryDialog(e.currentTarget, sub.actionLabelId);
   };
-
-  menu.querySelectorAll('[data-ctx-tool]').forEach((btn) => {
-    btn.onclick = () => {
-      setSheetTool(btn.dataset.ctxTool);
-      closeContextMenus();
-      showToast('Chạm hoặc kéo trực tiếp trên ảnh tờ MOI');
-    };
-  });
-
-  menu.querySelector('#ctxUndoMark').onclick = () => {
-    if (Array.isArray(sub.annotations) && sub.annotations.length > 0) {
-      sub.annotations.pop();
-      scheduleSave();
-      renderAll();
-    }
-    closeContextMenus();
-  };
-
-  menu.querySelectorAll('[data-ctx-role]').forEach((btn) => {
-    btn.onclick = () => {
-      sub.role = btn.dataset.ctxRole;
-      reindexProject(state.project);
-      step.manualTextOverride = null;
-      scheduleSave();
-      closeContextMenus();
-      renderAll();
-    };
-  });
-
-  menu.querySelectorAll('[data-ctx-fam]').forEach((btn) => {
-    btn.onclick = (e) => {
-      e.stopPropagation();
-      state.ctxPhotoTarget.familyTab = btn.dataset.ctxFam;
-      renderPhotoContextMenuContent();
-    };
-  });
-
-  menu.querySelectorAll('[data-ctx-lbl]').forEach((btn) => {
-    btn.onclick = () => {
-      applyActionLabelToSubMedia(state.project, sub, btn.dataset.ctxLbl);
-      step.manualTextOverride = null;
-      scheduleSave();
-      closeContextMenus();
-      renderAll();
-    };
-  });
 
   const locInp = menu.querySelector('#ctxLocInp');
   locInp.oninput = () => {
@@ -926,20 +1215,6 @@ function renderPhotoContextMenuContent() {
   menu.querySelector('#ctxCtMinus').onclick = () => adjustStepCt(-0.5);
   menu.querySelector('#ctxCtPlus').onclick = () => adjustStepCt(0.5);
 
-  menu.querySelector('#ctxMergeOrSplit').onclick = () => {
-    if (canSplit) {
-      splitSubMediaToNewStep(state.project, station.stationId, step.stepId, sub.subId);
-      showToast('Đã tách thành viên ảnh độc lập');
-    } else if (canMergePrev) {
-      mergeStepIntoPrevious(state.project, station.stationId, step.stepId);
-      showToast('Đã gộp lên Step trước thành P.X.Y');
-    }
-    ensureValidSelection();
-    scheduleSave();
-    closeContextMenus();
-    renderAll();
-  };
-
   menu.querySelector('#ctxCopyBtn').onclick = () => {
     closeContextMenus();
     savePhotoToClipboard(step, sub, false);
@@ -961,6 +1236,23 @@ function renderPhotoContextMenuContent() {
     closeContextMenus();
     renderAll();
   };
+
+  menu.querySelector('#ctxManualMergeBtn').onclick = () => {
+    if (mergeStepIntoPrevious(state.project, station.stationId, step.stepId)) {
+      ensureValidSelection();
+      scheduleSave();
+      closeContextMenus();
+      renderAll();
+    }
+  };
+  menu.querySelector('#ctxManualSplitBtn').onclick = () => {
+    if (splitSubMediaToNewStep(state.project, station.stationId, step.stepId, sub.subId)) {
+      ensureValidSelection();
+      scheduleSave();
+      closeContextMenus();
+      renderAll();
+    }
+  };
 }
 
 function openStationContextMenu(clientX, clientY, station) {
@@ -971,13 +1263,13 @@ function openStationContextMenu(clientX, clientY, station) {
 
   menu.innerHTML = `
     <button type="button" class="st-ctx-item" id="stCtxRename"><span>Đổi mã trạm</span><span>✎</span></button>
-    <button type="button" class="st-ctx-item" id="stCtxCopy"><span>Sao chép trạm</span><span>Ctrl+C</span></button>
-    <button type="button" class="st-ctx-item" id="stCtxCut"><span>Cắt trạm</span><span>Ctrl+X</span></button>
-    <button type="button" class="st-ctx-item" id="stCtxPaste" ${!hasClipSt ? 'disabled style="opacity:0.4;"' : ''}><span>Dán trạm sau ô này</span><span>Ctrl+V</span></button>
-    <button type="button" class="st-ctx-item danger-txt" id="stCtxDelete"><span>Xóa trạm ${escapeHtml(station.stationCode)}</span><span>✕</span></button>
+    <button type="button" class="st-ctx-item" id="stCtxCopy"><span>Sao chép</span><span>Ctrl+C</span></button>
+    <button type="button" class="st-ctx-item" id="stCtxCut"><span>Cắt</span><span>Ctrl+X</span></button>
+    <button type="button" class="st-ctx-item" id="stCtxPaste" ${!hasClipSt ? 'disabled style="opacity:0.4;"' : ''}><span>Dán trạm</span><span>Ctrl+V</span></button>
+    <button type="button" class="st-ctx-item danger-txt" id="stCtxDelete"><span>Xóa ${escapeHtml(station.stationCode)}</span><span>✕</span></button>
   `;
   menu.hidden = false;
-  menu.style.left = `${Math.max(10, Math.min(window.innerWidth - 208, clientX))}px`;
+  menu.style.left = `${Math.max(10, Math.min(window.innerWidth - 196, clientX))}px`;
   menu.style.top = `${Math.max(48, clientY + 6)}px`;
 
   menu.querySelector('#stCtxRename').onclick = () => {
@@ -1035,7 +1327,7 @@ function renderTopProcessFlow() {
         <button type="button" role="tab" aria-selected="${isAct}" draggable="true"
                 class="flow-station-pill ${isAct ? 'active' : ''}"
                 data-flow-st="${st.stationId}"
-                title="Chạm để mở · Kéo đổi chỗ · Nháy đúp đổi mã · Chuột phải hoặc Ctrl+C/X/V sao chép trạm">
+                title="${escapeHtml(st.stationCode)} (Nháy đúp đổi mã · Kéo đổi chỗ · Chuột phải / Ctrl+C,V)">
           <span class="flow-reticle-dot" aria-hidden="true"></span>
           <span>${escapeHtml(st.stationCode)}</span>
         </button>
@@ -1109,7 +1401,6 @@ function renderTopProcessFlow() {
       openStationContextMenu(e.clientX, e.clientY, stationObj);
     };
 
-    // Drag & Reorder Stations
     btn.ondragstart = (e) => {
       state.dragPayload = { kind: 'TOP_STATION', stationId: stId };
       e.dataTransfer.effectAllowed = 'copyMove';
@@ -1192,9 +1483,9 @@ function syncSettingsPopoverControls() {
   syncThemeControls();
 }
 
-// ================= ZONE 2: LEFT GLOBAL INPUT ASSET POOL =================
+// ================= ZONE 2: LEFT VERTICAL-FIRST INPUT ASSET POOL =================
 function computeAssetUsageMap() {
-  const map = new Map(); // assetId -> Set(stationCode)
+  const map = new Map();
   for (const st of state.project?.stations || []) {
     for (const stp of st.steps || []) {
       for (const sub of stp.subItems || []) {
@@ -1211,6 +1502,16 @@ function computeAssetUsageMap() {
     }
   }
   return map;
+}
+
+function syncAssetPoolColumnMode(visibleCount) {
+  const grid = document.getElementById('assetPoolGrid');
+  const bodyEl = document.getElementById('leftPoolScrollBody');
+  if (!grid || !bodyEl) return;
+  const availH = Math.max(220, (bodyEl.clientHeight || window.innerHeight - 150) - 38);
+  // Single-column 4:3 card inside 174px tray (~158px inner width) is ~118px high + 7px gap = 125px
+  const singleColCapacity = Math.max(1, Math.floor((availH + 7) / 125));
+  grid.classList.toggle('is-two-cols', visibleCount > singleColCapacity);
 }
 
 function renderLeftAssetPool() {
@@ -1232,14 +1533,13 @@ function renderLeftAssetPool() {
       : state.assetPool;
 
   const grid = document.getElementById('assetPoolGrid');
+  syncAssetPoolColumnMode(filtered.length);
+
   if (filtered.length === 0) {
+    grid.classList.remove('is-two-cols');
     grid.innerHTML = `
-      <div style="grid-column: 1 / -1; padding: 14px 6px; text-align: center; color: var(--text-muted); font-size: 10.5px; line-height: 1.4;">
-        ${
-          total === 0
-            ? 'Nạp toàn bộ ảnh chụp dây chuyền vào đây để kéo thả sang bất kỳ công đoạn nào (Kéo trước xếp trước).'
-            : 'Tất cả ảnh trong khay đã được sử dụng.'
-        }
+      <div style="padding: 16px 6px; text-align: center; color: var(--text-muted); font-size: 10.5px; line-height: 1.4;">
+        ${total === 0 ? 'Bấm + để nạp ảnh gốc dùng chung' : 'Đã dùng hết ảnh'}
       </div>
     `;
     return;
@@ -1249,10 +1549,10 @@ function renderLeftAssetPool() {
     .map((asset) => {
       const usedStations = usageMap.has(asset.assetId) ? [...usageMap.get(asset.assetId)] : [];
       return `
-        <div class="asset-thumb-card" draggable="true" data-pool-id="${asset.assetId}" title="Kéo thả vào trang MOI (Kéo trước xếp trước) · Nháy đúp để thêm nhanh">
+        <div class="asset-thumb-card" draggable="true" data-pool-id="${asset.assetId}">
           <img src="${asset.imageDataUrl}" alt="${escapeHtml(asset.fileName)}" loading="lazy" />
           ${usedStations.length > 0 ? `<span class="asset-used-tag">✓ ${escapeHtml(usedStations.join(','))}</span>` : ''}
-          <button type="button" class="asset-card-del" data-del-pool="${asset.assetId}" title="Xóa khỏi khay Input">✕</button>
+          <button type="button" class="asset-card-del" data-del-pool="${asset.assetId}" title="Xóa">✕</button>
         </div>
       `;
     })
@@ -1266,11 +1566,11 @@ function renderLeftAssetPool() {
     card.onmouseenter = () => {
       showHoverPreview(card, {
         imageUrl: asset.imageDataUrl,
-        title: asset.fileName || 'Ảnh gốc Input',
+        title: asset.fileName || 'Input',
         subtitle:
           usedStations.length > 0
-            ? `Đang dùng tại: ${usedStations.join(', ')} · Kéo thả để dùng tiếp`
-            : `${asset.naturalWidth}×${asset.naturalHeight} · Kéo thả sang trang MOI`,
+            ? `Đang dùng: ${usedStations.join(', ')}`
+            : `${asset.naturalWidth}×${asset.naturalHeight} · Kéo thả sang MOI`,
         side: 'left'
       });
     };
@@ -1315,7 +1615,7 @@ function renderBottomPillBar() {
   const track = document.getElementById('bottomPillTrack');
   const station = getActiveStation();
   if (!station || station.steps.length === 0) {
-    track.innerHTML = `<span style="padding: 0 10px; font-size: 11px; color: var(--text-muted);">Kéo ảnh từ Khay Input thả vào tờ MOI (Kéo trước xếp trước)</span>`;
+    track.innerHTML = `<span style="padding: 0 10px; font-size: 10.5px; color: var(--text-muted);">Kéo ảnh vào trang MOI</span>`;
     return;
   }
 
@@ -1331,8 +1631,8 @@ function renderBottomPillBar() {
           ? sub.badge
           : `${stp.stepNo} · ${isOkNgRole(sub.role) ? sub.badge : lbl.shortName.vi}`;
         const tip = isGrouped
-          ? 'Nhấn giữ 0.5s để Tách rời · Chuột phải mở Menu · Kéo sang Clipboard để lưu'
-          : 'Kéo thả đổi chỗ · Kéo giữ đè 0.45s lên viên khác để Gộp · Chuột phải mở Menu';
+          ? 'Nhấn giữ 0.5s để Tách · Chuột phải mở Menu'
+          : 'Kéo đổi chỗ · Kéo giữ đè 0.45s để Gộp · Chuột phải mở Menu';
 
         return `
           <div class="photo-pill ${roleCls} ${isAct ? 'active' : ''}"
@@ -1360,7 +1660,6 @@ function renderBottomPillBar() {
     })
     .join('');
 
-  // Bind Left-Click, Right-Click, Press+Hold to Split, and Dragstart on every Pill
   track.querySelectorAll('[data-pill-sub]').forEach((pillEl) => {
     const stepId = pillEl.dataset.pillStep;
     const subId = pillEl.dataset.pillSub;
@@ -1385,19 +1684,17 @@ function renderBottomPillBar() {
       openPhotoContextMenu(e.clientX, e.clientY, stp, sub);
     };
 
-    // Press & Hold (~520ms) on any grouped pill to SPLIT out!
     pillEl.addEventListener('pointerdown', (e) => {
       if (e.button !== 0 || !isGrouped) return;
       clearTimeout(splitHoldTimer);
       pillEl.classList.add('splitting-hold');
       splitHoldTimer = setTimeout(() => {
         pillEl.classList.remove('splitting-hold');
-        const ok = splitSubMediaToNewStep(state.project, station.stationId, stepId, subId);
-        if (ok) {
+        if (splitSubMediaToNewStep(state.project, station.stationId, stepId, subId)) {
           ensureValidSelection();
           scheduleSave();
           renderAll();
-          showToast('Đã bắt tách thành viên thuốc ảnh độc lập');
+          showToast('Đã bắt tách viên thuốc ảnh');
         }
       }, 520);
     });
@@ -1412,16 +1709,10 @@ function renderBottomPillBar() {
 
     pillEl.ondragstart = (e) => {
       cancelSplitHold();
-      state.dragPayload = {
-        kind: 'STATION_PILL',
-        stationId: station.stationId,
-        stepId,
-        subId
-      };
+      state.dragPayload = { kind: 'STATION_PILL', stationId: station.stationId, stepId, subId };
       e.dataTransfer.effectAllowed = 'copyMove';
       e.dataTransfer.setData('text/plain', subId);
     };
-
     pillEl.ondragend = () => {
       clearPillTimers();
       state.dragPayload = null;
@@ -1429,14 +1720,12 @@ function renderBottomPillBar() {
     };
   });
 
-  // Bind Drag+Hold (~450ms) to MERGE vs Quick Drop to REORDER on Step targets
   track.querySelectorAll('[data-drop-step]').forEach((dropWrap) => {
     const targetStepId = dropWrap.dataset.dropStep;
 
     dropWrap.ondragenter = (e) => {
       const p = state.dragPayload;
-      if (!p) return;
-      if (p.kind === 'STATION_PILL' && p.stepId === targetStepId) return;
+      if (!p || (p.kind === 'STATION_PILL' && p.stepId === targetStepId)) return;
       e.preventDefault();
 
       if (state.mergeHoverStepId !== targetStepId) {
@@ -1491,11 +1780,8 @@ function renderBottomPillBar() {
         return;
       }
 
-      if (p.kind === 'STATION_PILL') {
-        if (p.stepId === targetStepId) return;
-
+      if (p.kind === 'STATION_PILL' && p.stepId !== targetStepId) {
         if (shouldMerge) {
-          // If dragging 1 subItem out of a multi-sub step, split it first or move sub directly
           const srcStep = station.steps.find((s) => s.stepId === p.stepId);
           const dstStep = station.steps.find((s) => s.stepId === targetStepId);
           if (!srcStep || !dstStep) return;
@@ -1516,9 +1802,8 @@ function renderBottomPillBar() {
           }
           scheduleSave();
           renderAll();
-          showToast('Đã kéo gộp thành cụm viên thuốc P.X.Y');
+          showToast('Đã kéo gộp viên thuốc');
         } else {
-          // Fast drop -> Reorder Steps!
           const fromIdx = station.steps.findIndex((s) => s.stepId === p.stepId);
           const toIdx = station.steps.findIndex((s) => s.stepId === targetStepId);
           if (fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx) {
@@ -1534,17 +1819,7 @@ function renderBottomPillBar() {
   });
 }
 
-// ================= ZONE 5: RIGHT 2-TAB DOCK (TAB 1: TOOLS | TAB 2: CLIPBOARD) =================
-function refreshPolarityDropdown() {
-  const polMap = getEffectivePolarityOptions(state.project);
-  const polSel = document.getElementById('paramPolarity');
-  const prev = polSel.value;
-  polSel.innerHTML = Object.values(polMap)
-    .map((p) => `<option value="${p.id}">${escapeHtml(p.label)}</option>`)
-    .join('');
-  if (prev && polMap[prev]) polSel.value = prev;
-}
-
+// ================= ZONE 5: RIGHT ICON-FIRST 2-TAB DOCK (TOOLS & CLIPBOARD) =================
 function renderRightTray() {
   const tray = document.getElementById('rightInspectorTray');
   tray.classList.toggle('is-collapsed', state.rightCollapsed);
@@ -1562,13 +1837,28 @@ function renderRightTray() {
   const station = getActiveStation();
 
   if (state.rightTab === 'TOOLS') {
-    refreshPolarityDropdown();
-
-    // Station Footer
     if (station) {
       const metrics = computeStationMetrics(station, state.project);
       document.getElementById('footerStCode').textContent = station.stationCode;
-      document.getElementById('editStFamily').value = station.family || 'ASSEMBLY';
+
+      const curFamObj = STATION_FAMILIES[station.family] || STATION_FAMILIES.ASSEMBLY;
+      mountProDropdown(document.getElementById('stationFamilyProDropdown'), {
+        iconSvg: SVG_ICONS.station,
+        displayText: curFamObj.nameVi,
+        groups: [
+          {
+            items: Object.values(STATION_FAMILIES).map((f) => ({ value: f.id, label: f.nameVi }))
+          }
+        ],
+        selectedValue: station.family,
+        onSelect: (newFam) => {
+          station.family = newFam;
+          station.stationTitle = buildDefaultStationTitle(station.stationCode, newFam);
+          scheduleSave();
+          renderAll();
+        }
+      });
+
       if (document.activeElement !== document.getElementById('editStHc')) {
         document.getElementById('editStHc').value = station.hc || 1;
       }
@@ -1593,44 +1883,50 @@ function renderRightTray() {
     emptyEl.hidden = true;
     bodyEl.hidden = false;
 
-    document.getElementById('inspPhotoBadge').textContent = `${sub.badge} · Step ${step.stepNo}`;
+    document.getElementById('inspPhotoBadge').textContent = sub.badge;
 
-    document.querySelectorAll('[data-sheet-tool]').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.sheetTool === state.sheetTool);
-    });
+    // 1. All-Icon Tool Bar
+    const toolBarEl = document.getElementById('rightToolIconBar');
+    toolBarEl.innerHTML = buildToolIconStripHtml(sub, false);
+    wireToolIconStripEvents(toolBarEl, step, sub);
 
-    document.querySelectorAll('[data-set-role]').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.setRole === sub.role);
-    });
+    // 2. Strictly 2 Station-Suggested Labels + Pro Replacement Dropdown Below
+    const { topTwo, groups } = buildTwoSuggestionsAndDropdownGroups(station);
+    const activeLbl = findActionLabelById(sub.actionLabelId, state.project);
+    const isInTopTwo = topTwo.some((a) => a.id === sub.actionLabelId);
 
-    const { primary, others } = getActionLabelsForFamily(station.family, state.project);
-    const famName = STATION_FAMILIES[station.family]?.nameVi || station.family;
-
-    const famPillsEl = document.getElementById('familyLabelPills');
-    famPillsEl.innerHTML = primary
+    const sugHost = document.getElementById('rightSuggestedLabels');
+    sugHost.innerHTML = topTwo
       .map(
         (a) =>
-          `<button type="button" class="lbl-choice-pill ${a.id === sub.actionLabelId ? 'active' : ''}" data-quick-lbl="${a.id}">${escapeHtml(a.shortName.vi)}</button>`
+          `<button type="button" class="sug-lbl-btn ${a.id === sub.actionLabelId ? 'active' : ''}" data-right-sug="${a.id}" title="${escapeHtml(a.shortName.vi)}">${escapeHtml(a.shortName.vi)}</button>`
       )
       .join('');
-    famPillsEl.querySelectorAll('[data-quick-lbl]').forEach((btn) => {
+    sugHost.querySelectorAll('[data-right-sug]').forEach((btn) => {
       btn.onclick = () => {
-        applyActionLabelToSubMedia(state.project, sub, btn.dataset.quickLbl);
+        applyActionLabelToSubMedia(state.project, sub, btn.dataset.rightSug);
         step.manualTextOverride = null;
         scheduleSave();
         renderAll();
       };
     });
 
-    document.getElementById('selectOtherFamilyLabel').innerHTML = `
-      <optgroup label="${escapeHtml(famName)}">
-        ${primary.map((a) => `<option value="${a.id}" ${a.id === sub.actionLabelId ? 'selected' : ''}>${escapeHtml(a.shortName.vi)}</option>`).join('')}
-      </optgroup>
-      <optgroup label="Họ quy trình khác">
-        ${others.map((a) => `<option value="${a.id}" ${a.id === sub.actionLabelId ? 'selected' : ''}>[${a.family}] ${escapeHtml(a.shortName.vi)}</option>`).join('')}
-      </optgroup>
-    `;
+    mountProDropdown(document.getElementById('rightLabelProDropdown'), {
+      iconSvg: SVG_ICONS.tag,
+      displayText: isInTopTwo ? 'Chọn Label khác...' : activeLbl.shortName.vi,
+      hasOverride: !isInTopTwo,
+      groups,
+      selectedValue: sub.actionLabelId,
+      searchable: true,
+      onSelect: (newId) => {
+        applyActionLabelToSubMedia(state.project, sub, newId);
+        step.manualTextOverride = null;
+        scheduleSave();
+        renderAll();
+      }
+    });
 
+    // 3. Parameters & Custom Polarity Pro Dropdown
     const locsStr = Array.isArray(sub.params.locations)
       ? sub.params.locations.join(', ')
       : String(sub.params.locations || '');
@@ -1644,7 +1940,6 @@ function renderRightTray() {
     if (document.activeElement !== document.getElementById('paramStepCt')) {
       document.getElementById('paramStepCt').value = step.ctManualSec ?? '';
     }
-    document.getElementById('paramPolarity').value = sub.params.polarity || 'NONE';
     if (document.activeElement !== document.getElementById('paramPartCode')) {
       document.getElementById('paramPartCode').value = sub.params.partCode || '';
     }
@@ -1658,11 +1953,33 @@ function renderRightTray() {
       document.getElementById('paramToolSpec').value = sub.params.toolSpec || '';
     }
 
+    const polMap = getEffectivePolarityOptions(state.project);
+    const curPolId = sub.params.polarity || 'NONE';
+    const curPolObj = polMap[curPolId] || polMap.NONE;
+    mountProDropdown(document.getElementById('polarityProDropdown'), {
+      iconSvg: SVG_ICONS.polarity,
+      displayText: curPolId === 'NONE' ? 'Cực tính' : curPolObj.label,
+      hasOverride: curPolId !== 'NONE',
+      groups: [
+        {
+          items: Object.values(polMap).map((p) => ({ value: p.id, label: p.label }))
+        }
+      ],
+      selectedValue: curPolId,
+      onSelect: (newPol) => {
+        sub.params.polarity = newPol;
+        scheduleSave();
+        renderRightTray();
+        renderDraftingStage();
+      }
+    });
+
+    // 4. Compiled Text Preview
     const compiled = compileStepContent(step, state.project);
     document.getElementById('compiledTextPreview').innerHTML =
       compiled.lines.length > 0
         ? compiled.lines.map((l) => `<div>${escapeHtml(l.text)}</div>`).join('')
-        : `<span style="color:var(--text-dim);">Chưa bật ngôn ngữ trong Cài đặt.</span>`;
+        : `<span style="color:var(--text-dim);">—</span>`;
 
     document.getElementById('btnResetAutoText').hidden = !step.manualTextOverride;
     document.getElementById('manualOverrideDrawer').hidden = !state.manualDrawerOpen;
@@ -1677,13 +1994,38 @@ function renderRightTray() {
     if (document.activeElement !== document.getElementById('manualEn')) {
       document.getElementById('manualEn').value = srcText.en || '';
     }
+
+    // 5. Lowest Priority (Placed Dead-Last): Manual STEP / P.X.Y Structure Override
+    const stepIdx = station.steps.findIndex((s) => s.stepId === step.stepId);
+    document.getElementById('btnManualMergePrev').disabled = stepIdx <= 0;
+    document.getElementById('btnManualSplitOut').disabled = step.subItems.length <= 1;
+
+    const curRoleObj = SUB_ROLES[sub.role] || SUB_ROLES.PRIMARY_ACTION;
+    mountProDropdown(document.getElementById('manualRoleProDropdown'), {
+      iconSvg: SVG_ICONS.layers,
+      displayText: `Thủ công: ${sub.badge}`,
+      groups: [
+        {
+          groupLabel: 'Gắn thủ công (Mặc định tự sinh)',
+          items: Object.values(SUB_ROLES).map((r) => ({ value: r.id, label: r.label }))
+        }
+      ],
+      selectedValue: curRoleObj.id,
+      onSelect: (newRole) => {
+        sub.role = newRole;
+        reindexProject(state.project);
+        step.manualTextOverride = null;
+        scheduleSave();
+        renderAll();
+      }
+    });
     return;
   }
 
   // TAB 2: CLIPBOARD VAULT
   const listEl = document.getElementById('clipboardVaultList');
   if (state.clipboardVault.length === 0) {
-    listEl.innerHTML = `<div style="padding:14px 8px; text-align:center; color:var(--text-muted); font-size:11px;">Chưa có mục nào trong Clipboard.</div>`;
+    listEl.innerHTML = `<div style="padding:14px 8px; text-align:center; color:var(--text-muted); font-size:10.5px;">Trống</div>`;
     return;
   }
 
@@ -1695,15 +2037,15 @@ function renderRightTray() {
           : `<img class="clip-thumb" src="${clip.thumbUrl || ''}" alt="" />`;
 
       return `
-        <div class="clip-card" draggable="true" data-clip-id="${clip.clipId}" title="Kéo thả sang tờ MOI hoặc bấm Dán để tái sử dụng">
+        <div class="clip-card" draggable="true" data-clip-id="${clip.clipId}">
           ${thumbHtml}
           <div class="clip-meta">
             <div class="clip-title">${escapeHtml(clip.title)}</div>
             <div class="clip-sub">${escapeHtml(clip.subtitle)}</div>
           </div>
           <div class="clip-actions">
-            <button type="button" class="micro-link-btn" data-paste-clip="${clip.clipId}">Dán</button>
-            <button type="button" class="micro-link-btn danger-txt" data-del-clip="${clip.clipId}">✕</button>
+            <button type="button" class="icon-mini-act" data-paste-clip="${clip.clipId}" title="Dán vào trạm đang mở">${SVG_ICONS.paste}</button>
+            <button type="button" class="icon-mini-act danger-txt" data-del-clip="${clip.clipId}" title="Xóa">✕</button>
           </div>
         </div>
       `;
@@ -1719,7 +2061,7 @@ function renderRightTray() {
         showHoverPreview(card, {
           imageUrl: clip.thumbUrl,
           title: clip.title,
-          subtitle: `${clip.subtitle} · Kéo thả sang trang MOI`,
+          subtitle: clip.subtitle,
           side: 'right'
         });
       }
@@ -1886,8 +2228,7 @@ function renderDraftingStage() {
                <circle cx="8.5" cy="8.5" r="1.5"></circle>
                <path d="M21 15l-5-5L5 21"></path>
              </svg>
-             <div style="font-weight:700; font-size:14px;">Kéo ảnh từ Khay Input bên trái thả vào tờ MOI (${escapeHtml(station.stationCode)})</div>
-             <div style="font-size:12px; color:#64748b;">Logic: Kéo trước xếp trước · Tự động gắn STEP / P.X.Y &amp; TextBox</div>
+             <div style="font-weight:700; font-size:14px;">Kéo ảnh từ Input thả vào trang MOI (${escapeHtml(station.stationCode)})</div>
            </div>`
         );
       } else {
@@ -1913,8 +2254,7 @@ function renderDraftingStage() {
           floatingElements.push(
             `<div class="moi-floating-textbox ${isStepSel ? 'selected' : ''}"
                style="left:${(tb.x * 100).toFixed(2)}%; top:${(tb.y * 100).toFixed(2)}%; width:${(tb.w * 100).toFixed(2)}%; height:${(tb.h * 100).toFixed(2)}%;"
-               data-step-id="${cluster.step.stepId}"
-               title="Chạm để chọn Step · Nháy đúp để sửa chữ riêng">
+               data-step-id="${cluster.step.stepId}">
                ${linesHtml}
              </div>`
           );
@@ -1976,14 +2316,14 @@ function renderDraftingStage() {
       return `<div class="moi-sheet-scaler" style="width:${Math.round(1120 * scale)}px; height:${Math.round(793 * scale)}px;">
         <article class="moi-sheet ${glideCls}" data-page-idx="${pgIdx}" style="--sheet-scale:${scale};">
           <div class="moi-top-banner">
-            <div class="moi-banner-left" data-open-ppe="1" title="Chạm để chỉnh Logo / ESD / RoHS">
+            <div class="moi-banner-left" data-open-ppe="1" title="Logo / ESD / RoHS">
               <canvas class="moi-hdr-left-cvs" width="320" height="54" style="width:100%; height:42px;"></canvas>
             </div>
             <div class="moi-banner-center">
               <div>HƯỚNG DẪN THAO TÁC SẢN XUẤT</div>
               <div>MANUFACTURING OPERATION INSTRUCTION</div>
             </div>
-            <div class="moi-banner-right" data-open-ppe="1" title="Chạm để bật/tắt biểu tượng bảo hộ PPE">
+            <div class="moi-banner-right" data-open-ppe="1" title="PPE">
               <canvas class="moi-hdr-right-cvs" width="260" height="54" style="width:100%; height:42px;"></canvas>
             </div>
           </div>
@@ -1997,20 +2337,20 @@ function renderDraftingStage() {
             <tr>
               <th>Model</th>
               <th>Page</th>
-              <td rowspan="4" class="moi-editable-cell" data-inline-field="fgPn" style="font-weight:600;" title="Chạm để sửa FG PN">${escapeHtml(fgDisplay)}</td>
+              <td rowspan="4" class="moi-editable-cell" data-inline-field="fgPn" style="font-weight:600;">${escapeHtml(fgDisplay)}</td>
               <th>Station.No</th>
               <th>Station Description</th>
               <th>UPH</th>
               <th>History Update</th>
-              <th class="moi-editable-cell" data-inline-field="updatedDate" title="Chạm để sửa ngày">${escapeHtml(h.updatedDate)}</th>
+              <th class="moi-editable-cell" data-inline-field="updatedDate">${escapeHtml(h.updatedDate)}</th>
             </tr>
             <tr>
-              <td class="moi-editable-cell" data-inline-field="modelName" title="Chạm để sửa Model">${escapeHtml(h.modelName)}</td>
+              <td class="moi-editable-cell" data-inline-field="modelName">${escapeHtml(h.modelName)}</td>
               <td>${escapeHtml(pg.pageLabel)}</td>
-              <td class="moi-editable-cell" data-inline-field="stationCode" title="Chạm để sửa mã trạm">${escapeHtml(h.stationCode)}</td>
-              <td rowspan="3" class="moi-editable-cell" data-inline-field="stationDesc" title="Chạm để sửa mô tả công đoạn">${escapeHtml(h.stationDesc)}</td>
+              <td class="moi-editable-cell" data-inline-field="stationCode">${escapeHtml(h.stationCode)}</td>
+              <td rowspan="3" class="moi-editable-cell" data-inline-field="stationDesc">${escapeHtml(h.stationDesc)}</td>
               <td>${escapeHtml(h.uph)}</td>
-              <td colspan="2" rowspan="3" class="moi-editable-cell" data-inline-field="historyNote" title="Chạm để sửa ghi chú">${escapeHtml(h.historyNote)}</td>
+              <td colspan="2" rowspan="3" class="moi-editable-cell" data-inline-field="historyNote">${escapeHtml(h.historyNote)}</td>
             </tr>
             <tr>
               <th>Doc.No</th>
@@ -2019,10 +2359,10 @@ function renderDraftingStage() {
               <th>C.T(Sec)</th>
             </tr>
             <tr>
-              <td class="moi-editable-cell" data-inline-field="docNoPrefix" title="Chạm để sửa Doc.No">${escapeHtml(h.docNo)}</td>
-              <td class="moi-editable-cell" data-inline-field="version" title="Chạm để sửa Ver">${escapeHtml(h.version)}</td>
-              <td class="moi-editable-cell" data-inline-field="hc" title="Chạm để sửa HC">${escapeHtml(h.hc)}</td>
-              <td class="moi-editable-cell" data-inline-field="ctSec" title="Chạm để sửa C.T">${escapeHtml(h.ctSec)}</td>
+              <td class="moi-editable-cell" data-inline-field="docNoPrefix">${escapeHtml(h.docNo)}</td>
+              <td class="moi-editable-cell" data-inline-field="version">${escapeHtml(h.version)}</td>
+              <td class="moi-editable-cell" data-inline-field="hc">${escapeHtml(h.hc)}</td>
+              <td class="moi-editable-cell" data-inline-field="ctSec">${escapeHtml(h.ctSec)}</td>
             </tr>
           </table>
 
@@ -2066,7 +2406,6 @@ function renderDraftingStage() {
     };
   });
 
-  // Floating Photo Canvases: Left-Click -> Tab 1 Tools | Right-Click -> Zero-Scroll Priority Context Menu | Drag+Hold Merge Drop Target
   stageEl.querySelectorAll('.moi-floating-photo').forEach((cvs) => {
     const stp = station.steps.find((s) => s.stepId === cvs.dataset.stepId);
     const sub = stp?.subItems.find((m) => m.subId === cvs.dataset.subId);
@@ -2091,8 +2430,10 @@ function renderDraftingStage() {
         const bh = Math.abs(state.dragBox.curV - state.dragBox.startV) * drawH;
         ctx.save();
         ctx.strokeStyle = '#00b0f0';
-        ctx.lineWidth = 3;
-        ctx.setLineDash([6, 4]);
+        ctx.lineWidth = 3.2;
+        if (state.boxLineStyle === 'DASHED') {
+          ctx.setLineDash([8, 5]);
+        }
         ctx.strokeRect(x1, y1, bw, bh);
         ctx.restore();
       }
@@ -2101,14 +2442,12 @@ function renderDraftingStage() {
     getCachedImage(sub.imageDataUrl, drawCanvas);
     drawCanvas();
 
-    // Right-click directly on photo -> Priority Context Menu!
     cvs.addEventListener('contextmenu', (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
       openPhotoContextMenu(ev.clientX, ev.clientY, stp, sub);
     });
 
-    // Allow holding a dragged Pool/Clipboard photo over an existing MOI photo for 460ms to merge directly as P.X.Y!
     let canvasDwellTimer = null;
     let canvasMergeArmed = false;
     cvs.addEventListener('dragenter', (ev) => {
@@ -2153,7 +2492,6 @@ function renderDraftingStage() {
       }
     });
 
-    // Left-click -> Select photo, activate Right Tab 1 (Công cụ), or draw annotation if tool armed
     cvs.addEventListener('pointerdown', (ev) => {
       if (ev.button !== 0) return;
       ev.stopPropagation();
@@ -2202,11 +2540,12 @@ function renderDraftingStage() {
       }
 
       if (state.sheetTool === 'LOUPE') {
+        const lvl = Math.max(1, Math.min(3, state.loupeLevel || 1));
         sub.annotations.push({
           type: 'LOUPE',
           xPct: Number(pt.u.toFixed(4)),
           yPct: Number(pt.v.toFixed(4)),
-          rPct: 0.085
+          sizeLevel: lvl
         });
         scheduleSave();
         renderAll();
@@ -2239,6 +2578,7 @@ function renderDraftingStage() {
         yPct: Number(Math.max(0, Math.min(1 - h, y1)).toFixed(4)),
         wPct: Number(w.toFixed(4)),
         hPct: Number(h.toFixed(4)),
+        lineStyle: state.boxLineStyle === 'DASHED' ? 'DASHED' : 'SOLID',
         label: ''
       };
       sub.annotations.push(boxAnn);
@@ -2277,22 +2617,8 @@ function renderDraftingStage() {
   });
 }
 
-function setSheetTool(toolName) {
-  state.sheetTool = toolName !== 'SELECT' && state.sheetTool === toolName ? 'SELECT' : toolName;
-  document.querySelectorAll('[data-sheet-tool]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.sheetTool === state.sheetTool);
-  });
-  document.querySelectorAll('.moi-floating-photo').forEach((cvs) => {
-    cvs.classList.toggle('tool-armed', state.sheetTool !== 'SELECT');
-  });
-}
-
 // ================= STATIC INITIALIZATION & LIBRARY WINDOW =================
 function initStaticControls() {
-  document.getElementById('editStFamily').innerHTML = Object.values(STATION_FAMILIES)
-    .map((f) => `<option value="${f.id}">${escapeHtml(f.nameVi)}</option>`)
-    .join('');
-
   const dialogEl = document.getElementById('libraryDialog');
   libController = new LibraryWindowController(document.getElementById('libraryWindowMount'), {
     getProject: () => state.project,
@@ -2321,7 +2647,7 @@ function initStaticControls() {
         state.project.polarityOverrides = {};
         await applyGlobalLibraryToProject(state.project);
         renderAll();
-        showToast('Đã đồng bộ nội dung từ Cửa sổ Thư viện');
+        showToast('Đã đồng bộ Thư viện');
       }
     };
   }
@@ -2352,7 +2678,6 @@ function renderAll() {
 
 // ================= GLOBAL EVENTS & SHORTCUTS =================
 function wireGlobalEvents() {
-  // Close menus/popovers on outside click or Escape
   const settingsPop = document.getElementById('topSettingsPopover');
   const settingsBtn = document.getElementById('btnToggleSettingsPopover');
 
@@ -2365,6 +2690,9 @@ function wireGlobalEvents() {
   };
 
   document.addEventListener('click', (e) => {
+    if (!e.target.closest('#proDropdownPortal') && !e.target.closest('.pro-dd-trigger')) {
+      closeProDropdown();
+    }
     if (
       !settingsPop.hidden &&
       !e.target.closest('#topSettingsPopover') &&
@@ -2374,21 +2702,36 @@ function wireGlobalEvents() {
       settingsPop.hidden = true;
       settingsBtn.classList.remove('active');
     }
-    if (!e.target.closest('#photoContextMenu') && !e.target.closest('#stationContextMenu')) {
+    if (
+      !e.target.closest('#photoContextMenu') &&
+      !e.target.closest('#stationContextMenu') &&
+      !e.target.closest('#proDropdownPortal')
+    ) {
       closeContextMenus();
     }
   });
 
-  // Global Keyboard Shortcuts: Escape & Ctrl+C / Ctrl+X / Ctrl+V
+  // Global Keyboard Shortcuts: ESC cancels tools/menus & Ctrl+C / Ctrl+X / Ctrl+V
   document.addEventListener('keydown', (e) => {
     const tag = document.activeElement?.tagName;
     const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 
     if (e.key === 'Escape') {
+      if (!document.getElementById('proDropdownPortal').hidden) {
+        closeProDropdown();
+        return;
+      }
       closeContextMenus();
       if (!settingsPop.hidden) {
         settingsPop.hidden = true;
         settingsBtn.classList.remove('active');
+      }
+      if (state.dragBox) {
+        state.dragBox = null;
+        renderDraftingStage();
+      }
+      if (state.sheetTool !== 'SELECT') {
+        resetActiveDrawingTools(false);
       }
       return;
     }
@@ -2452,10 +2795,9 @@ function wireGlobalEvents() {
     scheduleSave();
     renderAll();
     setTimeout(() => flowTrack.scrollTo({ left: flowTrack.scrollWidth, behavior: 'smooth' }), 30);
-    showToast(`Đã thêm công đoạn ${code}`);
   };
 
-  // Top-Right Utilities: Library, Theme, Export .xlsx, Settings
+  // Top-Right Utilities
   document.getElementById('btnOpenLibrary').onclick = (e) => openLibraryDialog(e.currentTarget, null);
   document.getElementById('btnEditThisInLib').onclick = (e) => {
     const sub = getActiveSub();
@@ -2465,7 +2807,6 @@ function wireGlobalEvents() {
   document.getElementById('btnQuickThemeToggle').onclick = () => {
     const next = getCurrentTheme() === 'day' ? 'night' : 'day';
     applyTheme(next);
-    showToast(next === 'day' ? 'Day · Mẫu 3 Sequoia Ice' : 'Night · Mẫu 2 Leica Titanium');
   };
   document.getElementById('btnThemeDay').onclick = () => applyTheme('day');
   document.getElementById('btnThemeNight').onclick = () => applyTheme('night');
@@ -2531,7 +2872,6 @@ function wireGlobalEvents() {
     ensureValidSelection();
     scheduleSave();
     renderAll();
-    showToast('Đã nạp dây chuyền mẫu 4 trạm chuẩn ISO B4');
   };
 
   document.getElementById('btnBlankProject').onclick = async () => {
@@ -2545,7 +2885,6 @@ function wireGlobalEvents() {
     ensureValidSelection();
     scheduleSave();
     renderAll();
-    showToast('Đã tạo dự án trắng mới (Khay Input vẫn giữ nguyên ảnh gốc)');
   };
 
   document.getElementById('btnExportJson').onclick = () => {
@@ -2586,7 +2925,6 @@ function wireGlobalEvents() {
         scheduleSave();
         schedulePoolSave();
         renderAll();
-        showToast('Đã mở dự án thành công');
       }
     } catch {
       alert('File JSON dự án không hợp lệ.');
@@ -2604,7 +2942,7 @@ function wireGlobalEvents() {
     btn.disabled = true;
     try {
       await exportProjectToXlsx(state.project);
-      showToast('Đã xuất file MOI (.xlsx) chuẩn A1:S55 khổ B4');
+      showToast('Đã xuất .XLSX khổ B4');
     } finally {
       btn.disabled = false;
     }
@@ -2619,7 +2957,7 @@ function wireGlobalEvents() {
       state.zoomPct = computeFitZoomPct();
       document.getElementById('btnZoomFit').textContent = `${state.zoomPct}%`;
       syncSheetScalerBoxes();
-    }, 250);
+    }, 240);
   };
 
   const filePoolInp = document.getElementById('fileInputPool');
@@ -2664,15 +3002,10 @@ function wireGlobalEvents() {
       }
       schedulePoolSave();
       renderAll();
-      showToast(
-        alsoPlaceInActiveStation
-          ? `Đã thêm ${addedAssets.length} ảnh vào trang MOI & Khay Input`
-          : `Đã nạp ${addedAssets.length} ảnh vào Khay Input dùng chung`
-      );
     }
   };
 
-  document.getElementById('assetPoolDropzone').onclick = () => filePoolInp.click();
+  document.getElementById('assetPoolUploadIconBtn').onclick = () => filePoolInp.click();
   document.getElementById('btnCollapsedAddAsset').onclick = () => filePoolInp.click();
   filePoolInp.onchange = async (e) => {
     await ingestFilesToPool(e.target.files, false);
@@ -2683,14 +3016,12 @@ function wireGlobalEvents() {
   leftTrayEl.addEventListener('dragover', (e) => {
     if (e.dataTransfer?.types?.includes('Files')) {
       e.preventDefault();
-      document.getElementById('assetPoolDropzone').classList.add('drag-active');
+      leftTrayEl.classList.add('drag-active');
     }
   });
-  leftTrayEl.addEventListener('dragleave', () => {
-    document.getElementById('assetPoolDropzone').classList.remove('drag-active');
-  });
+  leftTrayEl.addEventListener('dragleave', () => leftTrayEl.classList.remove('drag-active'));
   leftTrayEl.addEventListener('drop', async (e) => {
-    document.getElementById('assetPoolDropzone').classList.remove('drag-active');
+    leftTrayEl.classList.remove('drag-active');
     if (e.dataTransfer?.files?.length) {
       e.preventDefault();
       e.stopPropagation();
@@ -2705,7 +3036,6 @@ function wireGlobalEvents() {
     };
   });
 
-  // Direct Upload into Active Station (+ also stocked in Pool!)
   const directFileInp = document.getElementById('fileDirectStationPhoto');
   document.getElementById('btnBottomQuickAddPhoto').onclick = () => directFileInp.click();
   document.getElementById('btnEmptySelectUpload').onclick = () => directFileInp.click();
@@ -2714,7 +3044,7 @@ function wireGlobalEvents() {
     e.target.value = '';
   };
 
-  // Center MOI Sheet & Bottom Pill Bar Drop Targets (First-Dragged-First-Placed!)
+  // Center MOI Sheet & Bottom Pill Bar Drop Targets
   const draftingScroll = document.getElementById('draftingScroll');
   draftingScroll.addEventListener('dragover', (e) => {
     const p = state.dragPayload;
@@ -2724,9 +3054,7 @@ function wireGlobalEvents() {
     }
   });
   draftingScroll.addEventListener('dragleave', (e) => {
-    if (!draftingScroll.contains(e.relatedTarget)) {
-      draftingScroll.classList.remove('drop-ready');
-    }
+    if (!draftingScroll.contains(e.relatedTarget)) draftingScroll.classList.remove('drop-ready');
   });
   draftingScroll.addEventListener('drop', async (e) => {
     draftingScroll.classList.remove('drop-ready');
@@ -2751,7 +3079,6 @@ function wireGlobalEvents() {
     }
   });
 
-  // Also allow dropping Pool/Clipboard onto empty space of Bottom Pill Track
   const pillBarEl = document.querySelector('.bottom-pill-bar');
   pillBarEl.addEventListener('dragover', (e) => {
     const p = state.dragPayload;
@@ -2772,7 +3099,7 @@ function wireGlobalEvents() {
     }
   });
 
-  // Right Tray Collapse, 2-Tab Switcher & Drag-to-Clipboard Drop Targets
+  // Right Tray Collapse, 2-Tab Switcher & Drag-to-Clipboard
   document.getElementById('btnCollapseRightTray').onclick = () => {
     hideHoverPreview();
     state.rightCollapsed = !state.rightCollapsed;
@@ -2781,7 +3108,7 @@ function wireGlobalEvents() {
       state.zoomPct = computeFitZoomPct();
       document.getElementById('btnZoomFit').textContent = `${state.zoomPct}%`;
       syncSheetScalerBoxes();
-    }, 250);
+    }, 240);
   };
   document.getElementById('btnCollapsedTools').onclick = () => {
     state.rightCollapsed = false;
@@ -2801,7 +3128,6 @@ function wireGlobalEvents() {
     };
   });
 
-  // Allow dragging a Pill from Bottom Bar (or Station from Top Bar) straight onto TabBtnClipboard or Clipboard Pane!
   const handleDropIntoClipboard = (e) => {
     const p = state.dragPayload;
     if (!p || (p.kind !== 'STATION_PILL' && p.kind !== 'TOP_STATION')) return;
@@ -2854,9 +3180,7 @@ function wireGlobalEvents() {
   document.getElementById('btnSavePhotoToClipboard').onclick = () => {
     const step = getActiveStep();
     const sub = getActiveSub(step);
-    if (step && sub) {
-      savePhotoToClipboard(step, sub, false);
-    }
+    if (step && sub) savePhotoToClipboard(step, sub, false);
   };
 
   document.getElementById('btnClearClipboard').onclick = () => {
@@ -2865,11 +3189,7 @@ function wireGlobalEvents() {
     renderRightTray();
   };
 
-  // Right Tab 1: Photo Tools Controls
-  document.querySelectorAll('[data-sheet-tool]').forEach((btn) => {
-    btn.onclick = () => setSheetTool(btn.dataset.sheetTool);
-  });
-
+  // Right Tab 1: Undo/Clear, Params, Manual Text & Manual Structure (Last)
   document.getElementById('btnUndoAnnot').onclick = () => {
     const sub = getActiveSub();
     if (!sub || !Array.isArray(sub.annotations) || sub.annotations.length === 0) return;
@@ -2890,29 +3210,6 @@ function wireGlobalEvents() {
     renderAll();
   };
 
-  document.querySelectorAll('[data-set-role]').forEach((btn) => {
-    btn.onclick = () => {
-      const step = getActiveStep();
-      const sub = getActiveSub(step);
-      if (!sub) return;
-      sub.role = btn.dataset.setRole;
-      reindexProject(state.project);
-      if (step) step.manualTextOverride = null;
-      scheduleSave();
-      renderAll();
-    };
-  });
-
-  document.getElementById('selectOtherFamilyLabel').onchange = (e) => {
-    const step = getActiveStep();
-    const sub = getActiveSub(step);
-    if (!sub) return;
-    applyActionLabelToSubMedia(state.project, sub, e.target.value);
-    if (step) step.manualTextOverride = null;
-    scheduleSave();
-    renderAll();
-  };
-
   const onParamEdit = () => {
     const step = getActiveStep();
     const sub = getActiveSub(step);
@@ -2924,7 +3221,6 @@ function wireGlobalEvents() {
       .map((s) => s.trim())
       .filter(Boolean);
     sub.params.qty = Math.max(1, Number(document.getElementById('paramQty').value) || 1);
-    sub.params.polarity = document.getElementById('paramPolarity').value;
     sub.params.partCode = document.getElementById('paramPartCode').value.trim();
     sub.params.partName = document.getElementById('paramPartName').value.trim();
     sub.params.toolName = document.getElementById('paramToolName').value.trim();
@@ -2938,20 +3234,13 @@ function wireGlobalEvents() {
     renderDraftingStage();
   };
 
-  [
-    'paramLocations',
-    'paramQty',
-    'paramStepCt',
-    'paramPolarity',
-    'paramPartCode',
-    'paramPartName',
-    'paramToolName',
-    'paramToolSpec'
-  ].forEach((id) => {
-    const el = document.getElementById(id);
-    el.oninput = onParamEdit;
-    el.onchange = onParamEdit;
-  });
+  ['paramLocations', 'paramQty', 'paramStepCt', 'paramPartCode', 'paramPartName', 'paramToolName', 'paramToolSpec'].forEach(
+    (id) => {
+      const el = document.getElementById(id);
+      el.oninput = onParamEdit;
+      el.onchange = onParamEdit;
+    }
+  );
 
   document.getElementById('btnToggleManualText').onclick = () => {
     state.manualDrawerOpen = !state.manualDrawerOpen;
@@ -2984,15 +3273,27 @@ function wireGlobalEvents() {
     renderDraftingStage();
   };
 
-  // Station Footer & Zoom Controls
-  document.getElementById('editStFamily').onchange = (e) => {
+  document.getElementById('btnManualMergePrev').onclick = () => {
     const station = getActiveStation();
-    if (!station) return;
-    station.family = e.target.value;
-    station.stationTitle = buildDefaultStationTitle(station.stationCode, station.family);
-    scheduleSave();
-    renderAll();
+    const step = getActiveStep(station);
+    if (station && step && mergeStepIntoPrevious(state.project, station.stationId, step.stepId)) {
+      ensureValidSelection();
+      scheduleSave();
+      renderAll();
+    }
   };
+  document.getElementById('btnManualSplitOut').onclick = () => {
+    const station = getActiveStation();
+    const step = getActiveStep(station);
+    const sub = getActiveSub(step);
+    if (station && step && sub && splitSubMediaToNewStep(state.project, station.stationId, step.stepId, sub.subId)) {
+      ensureValidSelection();
+      scheduleSave();
+      renderAll();
+    }
+  };
+
+  // Station Footer & Zoom Controls
   document.getElementById('editStHc').onchange = (e) => {
     const station = getActiveStation();
     if (!station) return;
@@ -3058,7 +3359,10 @@ function wireGlobalEvents() {
     { passive: false }
   );
 
-  window.addEventListener('resize', () => syncSheetScalerBoxes());
+  window.addEventListener('resize', () => {
+    syncSheetScalerBoxes();
+    renderLeftAssetPool();
+  });
 }
 
 // ================= BOOTSTRAP =================
