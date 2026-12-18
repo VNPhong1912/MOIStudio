@@ -1,8 +1,18 @@
 /**
  * labelRegistry.js
- * Pure domain registry for Station Families, Built-in Action Labels, Polarity Rules,
- * and User-Editable Library Overrides & Custom Labels (preserving full system variable binding).
+ * Process-Flow Trilingual MOI Library (VI · ZH 简体 · EN)
+ *
+ * Engineering Principles:
+ * 1. Organized strictly by Universal Manufacturing Process Flow (NEVER split by product):
+ *    Covers shared operations across Wi-Fi/RF devices, Cameras, Smart Doorbells, Keyboards,
+ *    Mice, Laptop Power Adapters, and AI Server Power Supplies.
+ * 2. Accuracy First: Each label states only verifiable physical actions without fabricating
+ *    non-existent latches, wire channels, or part codes inside operation text.
+ * 3. Concise & Direct: Imperative shop-floor phrasing in all 3 languages (VI / ZH / EN),
+ *    zero filler words, zero dangling prepositions when optional [[...]] variables are omitted.
  */
+
+export const LIB_SCHEMA_VERSION = 2;
 
 export const LANG_ITEMS = [
   { code: 'vi', short: 'Việt', badge: 'VI', fullName: 'Tiếng Việt' },
@@ -33,38 +43,37 @@ export function resolveActiveLangOrder(meta = {}) {
         out.push(code);
       }
     }
-    return out;
+    if (out.length > 0) return out;
   }
-  const legacyKey = meta?.langMode || 'VI_ZH_EN';
-  return [...(LANG_MODES[legacyKey]?.langs || ['vi', 'zh', 'en'])];
+  const legacyKey = meta?.langMode || 'VI_EN_ZH';
+  return [...(LANG_MODES[legacyKey]?.langs || ['vi', 'en', 'zh'])];
 }
 
 /**
  * Toggle a language code inside `langOrder`:
- * - If currently OFF -> append to end (written after previously enabled languages).
- * - If currently ON -> turn OFF (remove from list; remaining languages shift rank up).
+ * - If currently OFF: appends to the end of `langOrder` (enabled earlier = written earlier).
+ * - If currently ON: removes it (keeps at least 1 active language).
  */
-export function toggleLanguageInOrder(currentOrder = [], langCode = 'vi') {
-  const clean = resolveActiveLangOrder({ langOrder: currentOrder });
-  const idx = clean.indexOf(langCode);
+export function toggleLanguageInOrder(currentOrder = ['vi', 'en', 'zh'], langCode = 'vi') {
+  const order = Array.isArray(currentOrder) ? [...currentOrder] : ['vi', 'en', 'zh'];
+  const idx = order.indexOf(langCode);
   if (idx >= 0) {
-    clean.splice(idx, 1);
-    return clean;
+    if (order.length <= 1) return order;
+    order.splice(idx, 1);
+    return order;
   }
-  if (['vi', 'zh', 'en'].includes(langCode)) {
-    clean.push(langCode);
-  }
-  return clean;
+  order.push(langCode);
+  return order;
 }
 
 export const SYSTEM_VARIABLES = [
   {
     token: 'locations',
     label: 'Vị trí {locations}',
-    bindingDesc: 'Liên kết tự động với khung Khoanh Vị trí / Chấm ①②③ trên ảnh & cột Vị trí bảng BOM',
+    bindingDesc: 'Liên kết tự động với khung Khoanh Vị trí / Số thứ tự ①②③ trên ảnh & cột Remark bảng BOM',
     chipInsert: {
-      vi: '[[ tại vị trí {locations}]]',
-      zh: '[[ {locations} 位置]]',
+      vi: '[[ tại {locations}]]',
+      zh: '[[ {locations} 处]]',
       en: '[[ at {locations}]]'
     }
   },
@@ -81,17 +90,17 @@ export const SYSTEM_VARIABLES = [
   {
     token: 'qty',
     label: 'Số lượng {qty}',
-    bindingDesc: 'Tự đếm theo số vùng khoanh / điểm chấm ①②③, nhân hệ số C.T. & cộng tổng BOM',
+    bindingDesc: 'Tự hiển thị khi SL > 1, nhân hệ số C.T. & cộng dồn Usage bảng BOM',
     chipInsert: {
       vi: '[[ ({qty} pcs)]]',
-      zh: '[[ ({qty}pcs)]]',
+      zh: '[[（{qty}pcs）]]',
       en: '[[ ({qty} pcs)]]'
     }
   },
   {
     token: 'polarityText',
     label: 'Cực tính {polarityText}',
-    bindingDesc: 'Tự gọi bản dịch chiều phân cực (+/-, vạch trắng, Pin 1, mũi tên)',
+    bindingDesc: 'Tự gọi cụm từ chỉ hướng / cực tính (+/-, vạch trắng, Pin 1, cạnh vát, mũi tên)',
     chipInsert: {
       vi: '[[ ({polarityText})]]',
       zh: '[[（{polarityText}）]]',
@@ -101,17 +110,17 @@ export const SYSTEM_VARIABLES = [
   {
     token: 'toolName',
     label: 'Dụng cụ {toolName}',
-    bindingDesc: 'Tự động đưa tên dụng cụ / đồ gá xuống bảng Tools & Fixtures đáy trang',
+    bindingDesc: 'Tự động đưa tên dụng cụ / đồ gá xuống bảng Tool/Equipment đáy trang',
     chipInsert: {
-      vi: '[[ {toolName}]]',
-      zh: '[[{toolName}]]',
-      en: '[[ {toolName}]]'
+      vi: '[[ bằng {toolName}]]',
+      zh: '[[使用{toolName}]]',
+      en: '[[ using {toolName}]]'
     }
   },
   {
     token: 'toolSpec',
-    label: 'Thông số/Lực {toolSpec}',
-    bindingDesc: 'Tự động hiển thị lực siết / nhiệt độ và đưa xuống cột Spec bảng Tools',
+    label: 'Thông số {toolSpec}',
+    bindingDesc: 'Hiển thị lực siết / nhiệt độ / điện áp và đưa xuống cột Spec bảng Tool/Equipment',
     chipInsert: {
       vi: '[[ ({toolSpec})]]',
       zh: '[[（{toolSpec}）]]',
@@ -128,475 +137,723 @@ export const POLARITY_OPTIONS = {
   },
   PLUS_MINUS: {
     id: 'PLUS_MINUS',
-    label: 'Cực dương / âm (+/-)',
-    text: { vi: 'đúng ký hiệu cực (+/-)', zh: '对准正负极(+/-)标示', en: 'matching (+/-) polarity mark' }
+    label: 'Dấu cực (+/-)',
+    text: { vi: 'đúng cực (+/-)', zh: '对准(+/-)极性', en: 'match (+/-) polarity' }
   },
   WHITE_STRIPE: {
     id: 'WHITE_STRIPE',
-    label: 'Vạch trắng cực âm (-)',
-    text: { vi: 'vạch trắng quay về phía cực âm (-)', zh: '白边朝向负极(-)丝印', en: 'white stripe facing negative (-) mark' }
+    label: 'Vạch trắng âm (-)',
+    text: { vi: 'vạch trắng về dấu (-)', zh: '白边朝向(-)极', en: 'white stripe to (-)' }
   },
   LONG_SHORT_PIN: {
     id: 'LONG_SHORT_PIN',
-    label: 'Chân dài (+) / Chân ngắn (-)',
-    text: { vi: 'chân dài vào lỗ (+), chân ngắn vào lỗ (-)', zh: '长脚插(+)孔、短脚插(-)孔', en: 'long lead in (+), short lead in (-)' }
+    label: 'Chân dài (+) / ngắn (-)',
+    text: { vi: 'chân dài (+), chân ngắn (-)', zh: '长脚(+)、短脚(-)', en: 'long lead (+), short lead (-)' }
   },
   NOTCH_PIN1: {
     id: 'NOTCH_PIN1',
     label: 'Khuyết / Chấm Pin 1',
-    text: { vi: 'đầu khuyết / chấm tròn trùng dấu Pin 1 trên PCB', zh: '缺口/圆点对准PCB上Pin1标记', en: 'notch/dot aligned with PCB Pin 1 mark' }
+    text: { vi: 'khuyết/chấm trùng Pin 1', zh: '缺口/圆点对准Pin1', en: 'notch/dot to Pin 1' }
+  },
+  CHAMFER_EDGE: {
+    id: 'CHAMFER_EDGE',
+    label: 'Cạnh vát (Chamfer)',
+    text: { vi: 'cạnh vát trùng vạch in PCB', zh: '斜角边对准丝印', en: 'chamfer to silkscreen mark' }
   },
   ARROW_DIR: {
     id: 'ARROW_DIR',
-    label: 'Chiều mũi tên định vị',
-    text: { vi: 'theo đúng chiều mũi tên định vị', zh: '按定位箭头方向', en: 'following alignment arrow direction' }
+    label: 'Chiều mũi tên',
+    text: { vi: 'theo chiều mũi tên', zh: '按箭头方向', en: 'follow arrow direction' }
+  },
+  LABEL_OUTWARD: {
+    id: 'LABEL_OUTWARD',
+    label: 'Mặt chữ quay ra ngoài',
+    text: { vi: 'mặt chữ quay ra ngoài', zh: '字面朝外', en: 'printed face outward' }
   }
 };
 
 export const STATION_FAMILIES = {
   INPUT: {
     id: 'INPUT',
-    nameVi: 'Đầu chuyền / Gá khuôn (Input)',
-    prefixes: ['IN', 'INPUT', 'LOAD'],
-    defaultTitle: { vi: 'Đầu chuyền & Gá khuôn', zh: '投入工位 (Input)', en: 'Line Input & Carrier Loading' },
+    nameVi: 'Đầu chuyền & Gá khuôn (Input)',
+    prefixes: ['IN', 'INPUT', 'LOAD', 'SMT'],
+    defaultTitle: { vi: 'Đầu chuyền & Gá khuôn', zh: '投入及装治具', en: 'Line Input & Carrier Load' },
     badgeColor: '#2563eb'
   },
   HI_DIP: {
     id: 'HI_DIP',
     nameVi: 'Cắm linh kiện PTH (HI / DIP)',
-    prefixes: ['HI', 'DIP', 'PTH', 'AI'],
-    defaultTitle: { vi: 'Cắm linh kiện PTH', zh: '手插工位 (HI/DIP)', en: 'PTH Hand Insertion' },
+    prefixes: ['HI', 'DIP', 'PTH', 'AI', 'MI'],
+    defaultTitle: { vi: 'Cắm linh kiện PTH', zh: '手插插件作业', en: 'PTH Hand Insertion' },
     badgeColor: '#0891b2'
   },
   WAVE: {
     id: 'WAVE',
-    nameVi: 'Hàn sóng & Ra khuôn (Wave)',
-    prefixes: ['WS', 'WAVE', 'UNLOAD', 'OUT'],
-    defaultTitle: { vi: 'Hàn sóng & Tháo khuôn', zh: '波峰焊及下板', en: 'Wave Solder & Unload' },
+    nameVi: 'Hàn sóng & Cắt chân (Wave)',
+    prefixes: ['WS', 'WAVE', 'UNLOAD', 'OUT', 'CUT', 'TRIM'],
+    defaultTitle: { vi: 'Hàn sóng & Ra khuôn', zh: '波峰焊及下板', en: 'Wave Solder & Unload' },
     badgeColor: '#d97706'
   },
   VI_TU: {
     id: 'VI_TU',
-    nameVi: 'Kiểm ngoại quan & Bổ hàn (VI / Touch-up)',
-    prefixes: ['VI', 'TU', 'QC', 'OQC', 'CHK', 'CHECK'],
-    defaultTitle: { vi: 'Kiểm tra ngoại quan (VI)', zh: '目检工位 (VI)', en: 'Visual Inspection' },
+    nameVi: 'Ngoại quan, Bổ hàn & Keo (VI / TU)',
+    prefixes: ['VI', 'TU', 'QC', 'OQC', 'CHK', 'CHECK', 'AOI', 'GLUE'],
+    defaultTitle: { vi: 'Kiểm ngoại quan & Bổ hàn', zh: '目检及补焊作业', en: 'Visual Inspect & Touch-Up' },
     badgeColor: '#7c3aed'
   },
   ASSEMBLY: {
     id: 'ASSEMBLY',
     nameVi: 'Lắp ráp hoàn thiện (Assembly)',
-    prefixes: ['A', 'ASM', 'ASSY', 'FA', 'OP'],
-    defaultTitle: { vi: 'Lắp ráp công đoạn', zh: '组装工位 (Assembly)', en: 'Assembly Operation' },
+    prefixes: ['A', 'ASM', 'ASSY', 'FA', 'OP', 'MECH'],
+    defaultTitle: { vi: 'Lắp ráp công đoạn', zh: '组装作业', en: 'Assembly Operation' },
     badgeColor: '#059669'
   },
   TEST: {
     id: 'TEST',
-    nameVi: 'Đo kiểm Điện / Chức năng (ICT / FCT)',
-    prefixes: ['FT', 'FCT', 'ICT', 'TST', 'TEST', 'ATE'],
-    defaultTitle: { vi: 'Kiểm tra chức năng (Test)', zh: '测试工位 (Test)', en: 'Functional Test' },
+    nameVi: 'Đo kiểm & Lão hóa (Test / Burn-in)',
+    prefixes: ['FT', 'FCT', 'ICT', 'TST', 'TEST', 'ATE', 'HIPOT', 'BURN', 'AGING', 'RF'],
+    defaultTitle: { vi: 'Đo kiểm chức năng & An toàn', zh: '功能及安规测试', en: 'Functional & Safety Test' },
     badgeColor: '#dc2626'
   },
   PACKING: {
     id: 'PACKING',
-    nameVi: 'Đóng gói hoàn thiện (Packing)',
-    prefixes: ['PK', 'PACK', 'PKG', 'CARTON'],
-    defaultTitle: { vi: 'Đóng gói thành phẩm', zh: '包装工位 (Packing)', en: 'Final Packing' },
+    nameVi: 'Đóng gói xuất xưởng (Packing)',
+    prefixes: ['PK', 'PACK', 'PKG', 'CARTON', 'OBA', 'FQC'],
+    defaultTitle: { vi: 'Vệ sinh & Đóng gói', zh: '终检及包装作业', en: 'Final QC & Packing' },
     badgeColor: '#4f46e5'
   }
 };
 
 export const BUILTIN_ACTION_LABELS = [
-  // ===================== 1. INPUT =====================
-  {
-    id: 'IN_CHECK_SCAN',
-    family: 'INPUT',
-    shortName: { vi: 'Kiểm PCB & Quét mã S/N', zh: '检查基板并扫码', en: 'Inspect PCB & Scan S/N' },
-    baseCtSec: 2.8,
-    perUnitCtSec: 0,
-    defaultTool: { name: 'Súng quét mã vạch (Barcode Scanner)', spec: '' },
-    promptConfig: {
-      focusTool: 'REGION_BOX',
-      hintVi: 'Khoanh vị trí tem Barcode S/N trên bản mạch (nếu có).'
-    },
-    templates: {
-      vi: 'Lấy bản mạch kiểm tra ngoại quan không trầy xước/biến dạng và dùng súng quét mã Barcode[[ tại vị trí {locations}]] lên hệ thống MES',
-      zh: '取基板目检外观无刮伤变形，并使用扫码枪扫描[[ {locations} 处]]条码过站',
-      en: 'Pick PCB, inspect visually for damage, and scan barcode[[ at {locations}]] into MES system'
-    }
-  },
+  // ===================== 1. INPUT (ĐẦU CHUYỀN & GÁ KHUÔN) =====================
   {
     id: 'IN_PLACE_CARRIER',
     family: 'INPUT',
-    shortName: { vi: 'Đặt sản phẩm vào khuôn (Carrier/Jig)', zh: '基板放入过炉治具', en: 'Place PCB into Carrier/Jig' },
-    baseCtSec: 2.5,
+    shortName: { vi: 'Đặt PCB vào khuôn', zh: '基板放入治具', en: 'Place PCB in Carrier' },
+    baseCtSec: 2.4,
     perUnitCtSec: 0,
-    defaultTool: { name: 'Khuôn hàn sóng / Đồ gá (Carrier Jig)', spec: '' },
+    defaultTool: { name: 'Khuôn gá (Carrier Jig)', spec: '' },
     promptConfig: {
       focusTool: 'REGION_BOX',
-      hintVi: 'Đánh dấu chốt định vị hoặc chiều đặt bản mạch vào khuôn.'
+      hintVi: 'Khoanh chốt định vị hoặc chiều đặt mạch vào khuôn.'
     },
     templates: {
-      vi: 'Đặt bản mạch vào khuôn định vị[[ ({polarityText})]] khớp đúng các chốt dẫn hướng',
-      zh: '将基板放入定位治具内[[（{polarityText}）]]，对准导向定位柱平放',
-      en: 'Place PCB into carrier fixture[[ ({polarityText})]], aligning properly with guide pins'
+      vi: 'Đặt bản mạch[[ {partName}]] vào khuôn[[ ({polarityText})]], khớp đúng chốt định vị',
+      zh: '将基板[[{partName}]]放入治具[[（{polarityText}）]]，对准定位柱平放',
+      en: 'Place PCB[[ {partName}]] into carrier[[ ({polarityText})]], aligned with guide pins'
     }
   },
   {
     id: 'IN_LOCK_CLAMP',
     family: 'INPUT',
-    shortName: { vi: 'Khóa chốt định vị khuôn', zh: '扣紧治具定位锁扣', en: 'Lock Carrier Positioning Clamps' },
-    baseCtSec: 2.0,
+    shortName: { vi: 'Khóa chốt giữ khuôn', zh: '扣紧治具锁扣', en: 'Lock Carrier Clamps' },
+    baseCtSec: 1.8,
     perUnitCtSec: 0.5,
     defaultTool: null,
     promptConfig: {
       focusTool: 'SEQ_PIN',
-      hintVi: 'Chấm số ①, ② vào các vị trí tai khóa chốt định vị trên khuôn.'
+      hintVi: 'Đánh số thứ tự các tai khóa chốt trên khuôn.'
     },
     templates: {
-      vi: 'Gạt khóa chặt[[ {qty}]] chốt định vị[[ tại vị trí {locations}]] để cố định bản mạch nằm phẳng sát đáy khuôn',
-      zh: '按顺序扣紧[[ {locations} 处]][[ {qty} 个]]定位锁扣，确保基板平贴治具无松动',
-      en: 'Lock[[ {qty}]] positioning clamps[[ at {locations}]] securely so PCB sits flat inside carrier'
+      vi: 'Gạt khóa[[ {qty}]] chốt giữ[[ tại {locations}]], cố định mạch sát đáy khuôn',
+      zh: '扣紧[[ {locations} 处]][[ {qty} 个]]定位锁扣，确认基板平贴治具',
+      en: 'Lock[[ {qty}]] clamps[[ at {locations}]] to hold board flat in carrier'
+    }
+  },
+  {
+    id: 'IN_CHECK_SCAN',
+    family: 'INPUT',
+    shortName: { vi: 'Kiểm PCB & Quét mã MES', zh: '检查基板并扫码', en: 'Check PCB & Scan MES' },
+    baseCtSec: 2.5,
+    perUnitCtSec: 0,
+    defaultTool: { name: 'Súng quét mã (Barcode Scanner)', spec: '' },
+    promptConfig: {
+      focusTool: 'REGION_BOX',
+      hintVi: 'Khoanh vị trí tem mã vạch S/N trên PCB.'
+    },
+    templates: {
+      vi: 'Kiểm tra ngoại quan PCB và quét mã vạch[[ tại {locations}]] lên MES',
+      zh: '目检基板外观无异常，扫描[[ {locations} 处]]条码过站',
+      en: 'Check PCB appearance and scan barcode[[ at {locations}]] into MES'
+    }
+  },
+  {
+    id: 'IN_MASK_SHIELD',
+    family: 'INPUT',
+    shortName: { vi: 'Đắp nắp che hàn / Dán keo nhiệt', zh: '装挡锡盖 / 贴高温胶', en: 'Apply Solder Shield / Tape' },
+    baseCtSec: 2.2,
+    perUnitCtSec: 0.8,
+    defaultTool: null,
+    promptConfig: {
+      focusTool: 'REGION_BOX',
+      hintVi: 'Khoanh vùng cấm hàn cần đắp nắp che hoặc dán băng keo chịu nhiệt.'
+    },
+    templates: {
+      vi: 'Lắp nắp che hàn / dán băng keo nhiệt[[ {partName}]][[ tại {locations}]] che kín vùng cấm hàn',
+      zh: '[[于 {locations} ]]装上挡锡盖/贴高温胶带[[{partName}]]，遮蔽禁焊区',
+      en: 'Apply solder shield or high-temp tape[[ {partName}]][[ at {locations}]] over keep-out zone'
     }
   },
 
-  // ===================== 2. HI / DIP =====================
+  // ===================== 2. HI / DIP (CẮM LINH KIỆN PTH) =====================
+  {
+    id: 'DIP_INSERT_POLAR',
+    family: 'HI_DIP',
+    shortName: { vi: 'Cắm kiện phân cực (+/-)', zh: '插件（有极性）', en: 'Insert Polarized Part' },
+    baseCtSec: 0.9,
+    perUnitCtSec: 2.1,
+    defaultTool: null,
+    promptConfig: {
+      focusTool: 'REGION_BOX',
+      hintVi: 'Khoanh vị trí cắm trên PCB, nhập Vị trí (EC1, D1...) và chọn Cực tính.'
+    },
+    templates: {
+      vi: 'Cắm[[ {qty}]] linh kiện[[ {partName}]][[ vào {locations}]], đúng cực tính[[ ({polarityText})]], ấn sát mặt PCB',
+      zh: '将[[ {qty} 颗]]元件[[{partName}]]插入PCB[[ {locations}]]，确认极性[[（{polarityText}）]]并贴紧板面',
+      en: 'Insert[[ {qty}]] polarized part[[ {partName}]][[ into {locations}]][[ ({polarityText})]] flush with PCB'
+    }
+  },
   {
     id: 'DIP_INSERT_STD',
     family: 'HI_DIP',
-    shortName: { vi: 'Cắm linh kiện (Không phân cực)', zh: '插件（无极性元件）', en: 'Insert PTH Component (Non-polar)' },
+    shortName: { vi: 'Cắm kiện không phân cực', zh: '插件（无极性）', en: 'Insert Non-Polar Part' },
     baseCtSec: 0.8,
     perUnitCtSec: 1.8,
     defaultTool: null,
     promptConfig: {
       focusTool: 'REGION_BOX',
-      hintVi: 'Khoanh vùng cắm trên ảnh PCB và nhập Vị trí (VD: CN1, L2) + Mã liệu.'
+      hintVi: 'Khoanh vị trí cắm trên PCB và nhập Vị trí (CN1, L1, T1...).'
     },
     templates: {
-      vi: 'Lấy linh kiện[[ {partName}]][[ số lượng {qty} pcs]] cắm chính xác vào vị trí[[ {locations}]] trên bản mạch, ấn sát mặt PCB',
-      zh: '取[[{partName}]]元件[[ {qty}pcs]]准确插入PCB[[ {locations}]]位置，插到底贴紧板面',
-      en: 'Pick[[ {partName}]] component[[ ({qty} pcs)]] and insert into PCB[[ location {locations}]] flush against board surface'
-    }
-  },
-  {
-    id: 'DIP_INSERT_POLAR',
-    family: 'HI_DIP',
-    shortName: { vi: 'Cắm linh kiện Phân cực (+/-)', zh: '插件（有极性元件）', en: 'Insert Polarized Component (+/-)' },
-    baseCtSec: 1.0,
-    perUnitCtSec: 2.2,
-    defaultTool: null,
-    promptConfig: {
-      focusTool: 'REGION_BOX',
-      hintVi: 'Khoanh vùng cắm trên PCB -> Điền Vị trí (VD: EC1, D2), Mã liệu và Chiều cực tính (+/-).'
-    },
-    templates: {
-      vi: 'Lấy linh kiện[[ {partName}]][[ ({qty} pcs)]] cắm vào vị trí[[ {locations}]], xác nhận đúng chiều phân cực[[ ({polarityText})]] và ấn sát mặt bản',
-      zh: '取[[{partName}]]元件[[ ({qty}pcs)]]插入[[ {locations}]]位置，确认极性正确[[（{polarityText}）]]并贴紧板面',
-      en: 'Pick[[ {partName}]] component[[ ({qty} pcs)]] and insert at[[ {locations}]], verifying correct polarity[[ ({polarityText})]] and flush seating'
+      vi: 'Cắm[[ {qty}]] linh kiện[[ {partName}]][[ vào {locations}]], ấn sát mặt PCB không kênh nghiêng',
+      zh: '将[[ {qty} 颗]]元件[[{partName}]]插入PCB[[ {locations}]]，插到底贴紧板面无歪斜',
+      en: 'Insert[[ {qty}]] component[[ {partName}]][[ into {locations}]] flush with PCB without tilt'
     }
   },
   {
     id: 'DIP_PREFORM_LOCK',
     family: 'HI_DIP',
-    shortName: { vi: 'Gài ngàm / Nắn chỉnh định vị kiện', zh: '扣合卡扣 / 扶正元件', en: 'Snap Clip / Align Inserted Part' },
-    baseCtSec: 1.5,
+    shortName: { vi: 'Ấn kịch ngàm / Bẻ chân giữ', zh: '扣合卡扣 / 折脚固定', en: 'Snap Clip / Clinch Leads' },
+    baseCtSec: 1.4,
     perUnitCtSec: 1.0,
     defaultTool: null,
     promptConfig: {
       focusTool: 'REGION_BOX',
-      hintVi: 'Khoanh vùng chân ngàm hoặc thân linh kiện cần ấn kịch chốt.'
+      hintVi: 'Khoanh ngàm khóa hoặc chân linh kiện cần cố định.'
     },
     templates: {
-      vi: 'Ấn nhẹ thân[[ {partName}]] tại[[ {locations}]] cho ngàm định vị khóa chặt vào lỗ PCB, kiểm tra linh kiện thẳng đứng không nghiêng',
-      zh: '轻按[[ {locations} 处]][[{partName}]]本体使卡扣锁入PCB孔位，确认元件垂直无歪斜',
-      en: 'Press[[ {partName}]] body at[[ {locations}]] until retaining clip snaps into PCB hole; verify vertical alignment'
+      vi: 'Ấn linh kiện[[ {partName}]][[ tại {locations}]] vào kịch ngàm giữ, đảm bảo đứng thẳng',
+      zh: '按压[[ {locations} 处]]元件[[{partName}]]使卡扣锁紧到位，保持垂直',
+      en: 'Press part[[ {partName}]][[ at {locations}]] until retaining clip locks upright'
+    }
+  },
+  {
+    id: 'DIP_HEATSINK_BUSBAR',
+    family: 'HI_DIP',
+    shortName: { vi: 'Cắm cụm Tản nhiệt / Thanh đồng', zh: '插装散热片 / 铜排', en: 'Insert Heatsink / Busbar' },
+    baseCtSec: 1.8,
+    perUnitCtSec: 2.5,
+    defaultTool: null,
+    promptConfig: {
+      focusTool: 'REGION_BOX',
+      hintVi: 'Khoanh lỗ chân tản nhiệt / thanh đồng công suất trên PCB.'
+    },
+    templates: {
+      vi: 'Cắm[[ {qty}]] cụm tản nhiệt[[ {partName}]][[ vào {locations}]], ấn kịch chân xuống mặt PCB',
+      zh: '将[[ {qty} 组]]散热组件[[{partName}]]插装[[至 {locations}]]孔位到底，贴平PCB',
+      en: 'Insert[[ {qty}]] heatsink/busbar[[ {partName}]][[ into {locations}]] fully seated on PCB'
     }
   },
 
-  // ===================== 3. WAVE SOLDER =====================
+  // ===================== 3. WAVE SOLDER (HÀN SÓNG & CẮT CHÂN) =====================
   {
     id: 'WS_LOAD_CHAIN',
     family: 'WAVE',
-    shortName: { vi: 'Đưa khuôn vào xích Hàn sóng', zh: '治具投入波峰焊导轨', en: 'Feed Carrier into Wave Solder Rail' },
-    baseCtSec: 3.0,
+    shortName: { vi: 'Đưa khuôn vào Hàn sóng', zh: '治具投入波峰焊', en: 'Load Wave Solder' },
+    baseCtSec: 2.8,
     perUnitCtSec: 0,
-    defaultTool: { name: 'Máy hàn sóng (Wave Solder Machine)', spec: '' },
+    defaultTool: { name: 'Máy hàn sóng (Wave Solder)', spec: '' },
     promptConfig: {
       focusTool: 'REGION_BOX',
-      hintVi: 'Đánh dấu hướng mũi tên đưa khuôn vào thanh ray xích ngón.'
+      hintVi: 'Đánh dấu hướng đưa khuôn lên ray xích hàn sóng.'
     },
     templates: {
-      vi: 'Kiểm tra tổng thể linh kiện không nghiêng đổ, đặt khuôn lên ray dẫn máy hàn sóng đúng chiều mũi tên[[ (Thông số: {toolSpec})]]',
-      zh: '确认元件无歪斜漏插后，将治具按箭头方向平稳推入波峰焊导轨[[（参数：{toolSpec}）]]',
-      en: 'Verify all inserted parts sit upright, then feed carrier onto wave solder conveyor rail following arrow direction[[ (Spec: {toolSpec})]]'
+      vi: 'Kiểm tra linh kiện không nghiêng đổ, đặt khuôn lên ray hàn sóng đúng chiều[[ ({toolSpec})]]',
+      zh: '确认元件无歪斜浮高，将治具按方向推入波峰焊导轨[[（{toolSpec}）]]',
+      en: 'Verify parts sit upright, then feed carrier onto wave solder rail[[ ({toolSpec})]]'
     }
   },
   {
     id: 'WS_UNLOAD_CARRIER',
     family: 'WAVE',
-    shortName: { vi: 'Mở chốt tháo mạch & Hồi khuôn', zh: '波峰焊下板及治具回流', en: 'Unload PCB & Return Carrier' },
-    baseCtSec: 3.8,
+    shortName: { vi: 'Mở khuôn lấy mạch & Hồi khuôn', zh: '下板及治具回流', en: 'Unload PCBA & Return Jig' },
+    baseCtSec: 3.5,
     perUnitCtSec: 0,
     defaultTool: { name: 'Găng tay cách nhiệt ESD', spec: '' },
     promptConfig: {
       focusTool: 'SEQ_PIN',
-      hintVi: 'Đánh dấu vị trí mở chốt tháo bản mạch và hướng đặt khuôn rỗng về băng tải hồi.'
+      hintVi: 'Đánh dấu chốt mở khuôn và hướng trả khuôn rỗng.'
     },
     templates: {
-      vi: 'Mở chốt khóa khuôn[[ tại {locations}]], nhấc bản mạch đặt nhẹ lên băng tải làm mát và đặt khuôn rỗng xuống đường băng tải hồi',
-      zh: '打开治具[[ {locations}]]锁扣，双手平稳取出PCBA放至冷却皮带线，并将空治具放回下层回流线',
-      en: 'Release carrier clamps[[ at {locations}]], lift PCBA gently onto cooling belt, and place empty carrier onto return conveyor'
+      vi: 'Mở chốt khuôn[[ tại {locations}]], đặt PCBA lên băng tải nguội và trả khuôn về ray hồi',
+      zh: '打开[[ {locations}]]治具锁扣，取出PCBA放至冷却线并将空治具放回回流线',
+      en: 'Release clamps[[ at {locations}]], place PCBA on cooling belt, and return carrier'
+    }
+  },
+  {
+    id: 'WS_TRIM_LEADS',
+    family: 'WAVE',
+    shortName: { vi: 'Cắt chân linh kiện & Thổi vụn', zh: '切脚及清理脚屑', en: 'Trim Leads & Clean Clippings' },
+    baseCtSec: 2.0,
+    perUnitCtSec: 0.9,
+    defaultTool: { name: 'Kìm cắt chân khí nén / Máy cắt chân', spec: '≤ 1.8 mm' },
+    promptConfig: {
+      focusTool: 'REGION_BOX',
+      hintVi: 'Khoanh các chân dài cần cắt ngắn đảm bảo khoảng cách an toàn điện.'
+    },
+    templates: {
+      vi: 'Cắt chân linh kiện[[ tại {locations}]] đạt chiều cao chuẩn[[ ({toolSpec})]] và làm sạch vụn chân',
+      zh: '修剪[[ {locations}]]引脚至规定高度[[（{toolSpec}）]]，清理残留脚屑',
+      en: 'Trim component leads[[ at {locations}]] to spec height[[ ({toolSpec})]] and clear clippings'
     }
   },
 
-  // ===================== 4. VI & TOUCH-UP =====================
+  // ===================== 4. VI & TOUCH-UP (NGOẠI QUAN, BỔ HÀN & ĐIỂM KEO) =====================
   {
     id: 'VI_CHECK_SOLDER',
     family: 'VI_TU',
-    shortName: { vi: 'Kiểm ngoại quan mặt mối hàn PTH', zh: '目检焊点品质 (VI)', en: 'Visual Inspect Solder Joints' },
+    shortName: { vi: 'Kiểm mặt mối hàn PTH', zh: '目检锡面焊点', en: 'Inspect Solder Joints' },
     baseCtSec: 2.0,
-    perUnitCtSec: 1.2,
-    defaultTool: { name: 'Đèn kính lúp chiếu sáng (Magnifier Lamp)', spec: '' },
+    perUnitCtSec: 1.0,
+    defaultTool: { name: 'Đèn kính lúp (Magnifier Lamp)', spec: '' },
     promptConfig: {
       focusTool: 'SEQ_PIN',
-      hintVi: 'Chấm lộ trình tia mắt kiểm tra ①→②→③ hoặc khoanh các vùng mối hàn trọng điểm.'
+      hintVi: 'Đánh số lộ trình kiểm tra hoặc khoanh vùng mối hàn trọng điểm.'
     },
     templates: {
-      vi: 'Kiểm tra ngoại quan mặt hàn theo lộ trình[[ {locations}]]: xác nhận mối hàn bóng đều, không bắc cầu ngắn mạch, không thiếu thiếc hoặc sót chân',
-      zh: '按[[ {locations}]]顺序目检锡面品质：确认焊点饱满光亮，无连锡短路、少锡、空焊或针孔不良',
-      en: 'Visually inspect solder side along[[ {locations}]]: confirm wetting is uniform without solder bridging, insufficient solder, or missed leads'
+      vi: 'Kiểm tra mặt hàn[[ theo {locations}]]: mối hàn bóng đều, không bắc cầu, thiếu thiếc hay hàn giả',
+      zh: '目检[[ {locations}]]锡面：焊点饱满，无连锡、少锡、空焊或针孔',
+      en: 'Inspect solder side[[ along {locations}]]: full wetting, no bridge, cold joint, or pinhole'
     }
   },
   {
     id: 'VI_CHECK_COMP_SIDE',
     family: 'VI_TU',
-    shortName: { vi: 'Kiểm mặt linh kiện (Thiếu / Ngược cực / Kênh)', zh: '目检元件面（缺件/极性/浮高）', en: 'Inspect Component Side (Missing/Polarity/Lift)' },
+    shortName: { vi: 'Kiểm mặt linh kiện', zh: '目检元件面', en: 'Inspect Component Side' },
     baseCtSec: 2.0,
-    perUnitCtSec: 1.0,
+    perUnitCtSec: 0.9,
     defaultTool: null,
     promptConfig: {
       focusTool: 'REGION_BOX',
-      hintVi: 'Khoanh các vị trí linh kiện phân cực / dễ kênh cần kiểm tra đối chiếu OK-NG.'
+      hintVi: 'Khoanh các linh kiện cần kiểm cực tính, độ cao hoặc thiếu kiện.'
     },
     templates: {
-      vi: 'Lật kiểm tra mặt linh kiện[[ tại các vị trí {locations}]]: đảm bảo không thiếu kiện, đúng chiều cực tính[[ ({polarityText})]], linh kiện không kênh nghiêng',
-      zh: '翻转目检元件面[[ {locations} 重点位置]]：确认无缺件、极性方向正确[[（{polarityText}）]]、无浮高歪斜',
-      en: 'Inspect component side[[ focusing on {locations}]]: verify zero missing parts, correct polarity[[ ({polarityText})]], and zero tilted/lifted bodies'
+      vi: 'Kiểm tra mặt linh kiện[[ tại {locations}]]: không thiếu kiện, ngược cực[[ ({polarityText})]] hoặc kênh cao',
+      zh: '目检[[ {locations}]]元件面：无缺件、极性错误[[（{polarityText}）]]或浮高歪斜',
+      en: 'Inspect component side[[ at {locations}]]: no missing part, wrong polarity[[ ({polarityText})]], or lift'
     }
   },
   {
     id: 'TU_SOLDER_REPAIR',
     family: 'VI_TU',
-    shortName: { vi: 'Bổ hàn / Sửa mối hàn bằng mỏ hàn', zh: '烙铁补焊 / 修锡作业', en: 'Manual Touch-up Soldering' },
-    baseCtSec: 2.5,
-    perUnitCtSec: 2.5,
-    defaultTool: { name: 'Mỏ hàn nhiệt không chì (Lead-Free Iron)', spec: '350 ± 10°C' },
+    shortName: { vi: 'Hàn tay / Bổ hàn mỏ hàn', zh: '烙铁焊线 / 补焊', en: 'Manual Solder / Touch-Up' },
+    baseCtSec: 2.2,
+    perUnitCtSec: 2.4,
+    defaultTool: { name: 'Mỏ hàn nhiệt (Soldering Iron)', spec: '350 ± 10°C' },
     promptConfig: {
       focusTool: 'REGION_BOX',
-      hintVi: 'Khoanh chân hàn cần bổ sung thiếc; điền mã dây thiếc (nếu có) và nhiệt độ mỏ hàn.'
+      hintVi: 'Khoanh chân hàn hoặc dây điện cần hàn và nhập nhiệt độ mỏ hàn.'
     },
     templates: {
-      vi: 'Dùng mỏ hàn[[ ({toolSpec})]] và dây thiếc[[ {partName}]] bổ hàn mối lỗi tại[[ {locations}]], sau đó vệ sinh sạch xỉ thiếc dư',
-      zh: '使用恒温烙铁[[（{toolSpec}）]]及锡丝[[{partName}]]对[[ {locations}]]焊点进行补焊，并清理残留锡渣',
-      en: 'Use temperature-controlled soldering iron[[ ({toolSpec})]] with solder wire[[ {partName}]] to touch up[[ {locations}]], then clean excess dross'
+      vi: 'Dùng mỏ hàn[[ ({toolSpec})]] hàn[[ {partName}]][[ tại {locations}]], vệ sinh sạch xỉ thiếc',
+      zh: '用恒温烙铁[[（{toolSpec}）]]对[[ {locations}]]焊点[[/{partName}]]进行补焊，清理残留锡渣',
+      en: 'Solder[[ {partName}]][[ at {locations}]] with iron[[ ({toolSpec})]] and clean excess dross'
+    }
+  },
+  {
+    id: 'TU_DISPENSE_GLUE',
+    family: 'VI_TU',
+    shortName: { vi: 'Tra keo cố định / RTV', zh: '点固定胶 / 硅胶', en: 'Dispense RTV / Adhesive' },
+    baseCtSec: 1.8,
+    perUnitCtSec: 1.8,
+    defaultTool: { name: 'Súng bắn keo (Glue Dispenser)', spec: '' },
+    promptConfig: {
+      focusTool: 'REGION_BOX',
+      hintVi: 'Khoanh chân tụ / cuộn cảm / thấu kính cần tra keo chống rung.'
+    },
+    templates: {
+      vi: 'Tra keo[[ {partName}]][[ vào {locations}]][[ ({toolSpec})]] đều đủ lượng, không lem vào chân giắc',
+      zh: '[[于 {locations} ]]点涂固定胶[[{partName}]][[（{toolSpec}）]]，胶量均匀且勿污染插座',
+      en: 'Dispense adhesive[[ {partName}]][[ at {locations}]][[ ({toolSpec})]] evenly without fouling pins'
     }
   },
 
-  // ===================== 5. ASSEMBLY =====================
-  {
-    id: 'ASM_CHECK_MAT',
-    family: 'ASSEMBLY',
-    shortName: { vi: 'Kiểm liệu trước lắp ráp', zh: '组装前物料点检', en: 'Pre-Assembly Material Check' },
-    baseCtSec: 2.0,
-    perUnitCtSec: 0.5,
-    defaultTool: null,
-    promptConfig: {
-      focusTool: 'REGION_BOX',
-      hintVi: 'Khoanh điểm nhận diện mã vật tư / ngoại quan bề mặt cần kiểm trước khi lắp.'
-    },
-    templates: {
-      vi: 'Lấy và kiểm tra ngoại quan[[ {partName}]][[ ({qty} pcs)]] đảm bảo đúng mã liệu, không trầy xước, nứt vỡ hay biến dạng',
-      zh: '取物料[[{partName}]][[ ({qty}pcs)]]确认料号正确，目检外观无刮伤、裂纹或变形异物',
-      en: 'Pick and inspect[[ {partName}]][[ ({qty} pcs)]] to verify correct P/N and ensure surface is free of scratches, cracks, or deformation'
-    }
-  },
-  {
-    id: 'ASM_PLACE_JIG',
-    family: 'ASSEMBLY',
-    shortName: { vi: 'Đặt bán thành phẩm vào khuôn / Jig lắp', zh: '半成品放入组装治具', en: 'Mount Sub-assembly onto Jig' },
-    baseCtSec: 2.2,
-    perUnitCtSec: 0,
-    defaultTool: { name: 'Đồ gá lắp ráp (Assembly Jig)', spec: '' },
-    promptConfig: {
-      focusTool: 'REGION_BOX',
-      hintVi: 'Đánh dấu hướng đặt chi tiết vào lòng khuôn / Jig định vị.'
-    },
-    templates: {
-      vi: 'Đặt[[ {partName}]] ngay ngắn vào lòng khuôn định vị[[ ({polarityText})]], kiểm tra nằm khít không kênh lệch',
-      zh: '将[[{partName}]]平稳放入组装治具定位槽内[[（{polarityText}）]]，确认贴合到位无翘起',
-      en: 'Place[[ {partName}]] squarely into assembly jig cavity[[ ({polarityText})]] and confirm stable seating'
-    }
-  },
+  // ===================== 5. ASSEMBLY (LẮP RÁP CƠ KHÍ, TẢN NHIỆT, CÁP, VÍT, VỎ) =====================
   {
     id: 'ASM_MOUNT_PART',
     family: 'ASSEMBLY',
-    shortName: { vi: 'Lắp ghép chi tiết / Linh kiện cơ khí', zh: '安装结构件 / 辅料', en: 'Assemble Mechanical Part' },
+    shortName: { vi: 'Lắp linh kiện / Chi tiết cơ khí', zh: '组装结构件 / 配件', en: 'Assemble Part / Module' },
     baseCtSec: 1.5,
-    perUnitCtSec: 2.0,
+    perUnitCtSec: 1.8,
     defaultTool: null,
     promptConfig: {
       focusTool: 'REGION_BOX',
-      hintVi: 'Khoanh vị trí lắp chi tiết X, Y, Z và nhập Mã liệu / Số lượng.'
+      hintVi: 'Khoanh vị trí lắp bản mạch, nút bấm, thấu kính, con lăn, quạt, nắp chắn...'
     },
     templates: {
-      vi: 'Lắp[[ {partName}]][[ ({qty} pcs)]] vào vị trí[[ {locations}]][[ ({polarityText})]] cho khớp hết các ngàm định vị',
-      zh: '将[[{partName}]][[ ({qty}pcs)]]组装至[[ {locations}]]位置[[（{polarityText}）]]，按压使定位卡扣完全扣合',
-      en: 'Assemble[[ {partName}]][[ ({qty} pcs)]] onto[[ {locations}]][[ ({polarityText})]] until alignment tabs engage fully'
+      vi: 'Lắp[[ {qty}]] chi tiết[[ {partName}]][[ vào {locations}]][[ ({polarityText})]] khớp khít định vị',
+      zh: '组装[[ {qty} 个]]配件[[{partName}]][[至 {locations}]][[（{polarityText}）]]，确认贴合到位',
+      en: 'Assemble[[ {qty}]] part[[ {partName}]][[ onto {locations}]][[ ({polarityText})]] until fully seated'
     }
   },
   {
     id: 'ASM_FASTEN_SCREW',
     family: 'ASSEMBLY',
-    shortName: { vi: 'Bắn vít lực theo thứ tự ①→②→③', zh: '按顺序锁附螺丝', en: 'Fasten Screws with Torque Driver' },
+    shortName: { vi: 'Bắt vít lực theo thứ tự', zh: '按顺序锁附螺丝', en: 'Fasten Torque Screws' },
     baseCtSec: 1.0,
-    perUnitCtSec: 2.4,
-    defaultTool: { name: 'Tô vít điện (Electric Screwdriver)', spec: '1.8 ± 0.2 kgf·cm' },
+    perUnitCtSec: 2.3,
+    defaultTool: { name: 'Tô vít điện (Torque Driver)', spec: '2.0 ± 0.2 kgf·cm' },
     promptConfig: {
       focusTool: 'SEQ_PIN',
-      hintVi: 'Click chấm ①, ②, ③ lên từng lỗ vít trên ảnh (hệ thống tự đếm số ốc Qty) và nhập Lực siết.'
+      hintVi: 'Chấm số 1, 2, 3 lên từng lỗ vít theo thứ tự siết và nhập Lực siết.'
     },
     templates: {
-      vi: 'Dùng[[ {toolName}]] bắn chặt[[ {qty}]] vít[[ {partName}]] theo đúng thứ tự[[ {locations}]][[ (Lực siết: {toolSpec})]]',
-      zh: '使用[[{toolName}]]按[[ {locations}]]顺序锁紧[[ {qty} 颗]][[{partName}]]螺丝[[（扭力：{toolSpec}）]]',
-      en: 'Use[[ {toolName}]] to fasten[[ {qty}]] screws[[ {partName}]] following sequence[[ {locations}]][[ (Torque: {toolSpec})]]'
+      vi: 'Dùng tô vít điện bắt chặt[[ {qty}]] vít[[ {partName}]][[ tại {locations}]][[ (Lực: {toolSpec})]]',
+      zh: '用电动起子[[按 {locations} 顺序]]锁紧[[ {qty} 颗]][[{partName}]]螺丝[[（扭力：{toolSpec}）]]',
+      en: 'Use electric driver to fasten[[ {qty}]] screw[[ {partName}]][[ at {locations}]][[ (Torque: {toolSpec})]]'
     }
   },
   {
     id: 'ASM_CONNECT_CABLE',
     family: 'ASSEMBLY',
-    shortName: { vi: 'Cắm cáp / Khóa lẫy FPC & Đi dây', zh: '插接排线 / 扣紧卡扣', en: 'Connect Cable / Lock FPC Latch' },
+    shortName: { vi: 'Cắm giắc cáp (Connector)', zh: '插接排线插头', en: 'Plug Cable Connector' },
+    baseCtSec: 1.6,
+    perUnitCtSec: 1.8,
+    defaultTool: null,
+    promptConfig: {
+      focusTool: 'REGION_BOX',
+      hintVi: 'Khoanh cổng cắm giắc cáp trên bản mạch.'
+    },
+    templates: {
+      vi: 'Cắm đầu cáp[[ {partName}]] kịch vào cổng[[ {locations}]][[ ({polarityText})]]',
+      zh: '将排线[[{partName}]]插头插到底接入[[ {locations}]]插座[[（{polarityText}）]]',
+      en: 'Plug cable[[ {partName}]] connector fully[[ into {locations}]][[ ({polarityText})]]'
+    }
+  },
+  {
+    id: 'ASM_LOCK_FPC_COAX',
+    family: 'ASSEMBLY',
+    shortName: { vi: 'Cắm cáp FPC / Anten & Khóa lẫy', zh: '插FPC / 天线并扣紧', en: 'Connect FPC / Coax & Latch' },
     baseCtSec: 2.0,
     perUnitCtSec: 2.2,
     defaultTool: null,
     promptConfig: {
       focusTool: 'REGION_BOX',
-      hintVi: 'Khoanh cổng Connector / lẫy khóa FPC hoặc rãnh luồn dây.'
+      hintVi: 'Khoanh lẫy khóa cáp bẹt FPC (Camera/Phím) hoặc đầu bấm anten IPEX (Wifi).'
     },
     templates: {
-      vi: 'Cắm đầu cáp[[ {partName}]] vào cổng[[ {locations}]] kịch vạch chuẩn, gạt khóa chặt lẫy và cài dây gọn vào rãnh dẫn',
-      zh: '将[[{partName}]]排线插接至[[ {locations}]]连接器到位并扣紧锁扣，按走线槽整理固定线材',
-      en: 'Connect[[ {partName}]] cable fully into[[ {locations}]] connector, lock retaining latch, and route wire neatly in guide channel'
+      vi: 'Cắm cáp[[ {partName}]][[ vào {locations}]] kịch vạch chuẩn và ấn khóa chặt lẫy',
+      zh: '将排线/天线[[{partName}]]插接[[至 {locations}]]到位，压下锁扣扣紧',
+      en: 'Insert cable[[ {partName}]][[ into {locations}]] to mark and lock retaining latch'
+    }
+  },
+  {
+    id: 'ASM_ROUTE_WIRE',
+    family: 'ASSEMBLY',
+    shortName: { vi: 'Đi dây & Cài rãnh chống kẹp', zh: '理线卡入走线槽', en: 'Route Wires in Channel' },
+    baseCtSec: 1.6,
+    perUnitCtSec: 1.2,
+    defaultTool: null,
+    promptConfig: {
+      focusTool: 'REGION_BOX',
+      hintVi: 'Khoanh các móc gài rãnh dây cần luồn gọn tránh trụ vít cấn dây.'
+    },
+    templates: {
+      vi: 'Cài gọn dây[[ {partName}]][[ vào rãnh {locations}]], đảm bảo không chồng chéo hay cấn dây',
+      zh: '将线材[[{partName}]]理顺卡入[[ {locations}]]线槽，确认无交叉压线',
+      en: 'Route wire[[ {partName}]] neatly[[ into {locations}]] channel without pinching'
+    }
+  },
+  {
+    id: 'ASM_THERMAL_TIM',
+    family: 'ASSEMBLY',
+    shortName: { vi: 'Dán Pad / Bôi kem tản nhiệt', zh: '贴导热垫 / 涂散热膏', en: 'Apply Thermal Pad / Paste' },
+    baseCtSec: 1.8,
+    perUnitCtSec: 1.8,
+    defaultTool: null,
+    promptConfig: {
+      focusTool: 'REGION_BOX',
+      hintVi: 'Khoanh lưng IC, MOSFET hoặc mặt tản nhiệt cần phủ Pad / kem tản nhiệt.'
+    },
+    templates: {
+      vi: 'Dán Pad / bôi kem tản nhiệt[[ {partName}]] phủ đều[[ bề mặt {locations}]], không bọt khí',
+      zh: '[[于 {locations} ]]贴导热垫/涂散热膏[[{partName}]]，覆盖均匀无气泡',
+      en: 'Apply thermal pad or paste[[ {partName}]] evenly[[ onto {locations}]] without air bubbles'
+    }
+  },
+  {
+    id: 'ASM_SEAL_GASKET',
+    family: 'ASSEMBLY',
+    shortName: { vi: 'Lắp Gioăng chống nước / Mylar cách điện', zh: '装防水圈 / 绝缘麦拉', en: 'Fit Gasket / Insulator Mylar' },
+    baseCtSec: 1.8,
+    perUnitCtSec: 1.5,
+    defaultTool: null,
+    promptConfig: {
+      focusTool: 'REGION_BOX',
+      hintVi: 'Khoanh rãnh gioăng cao su (Camera/Chuông cửa) hoặc tấm Mylar cách điện (Nguồn).'
+    },
+    templates: {
+      vi: 'Lắp gioăng/tấm cách điện[[ {partName}]] khít vào rãnh[[ {locations}]][[ ({polarityText})]], không xoắn hay hở mép',
+      zh: '将密封圈/绝缘片[[{partName}]]平整装入[[ {locations}]]槽位[[（{polarityText}）]]，无扭曲翘边',
+      en: 'Seat gasket/insulator[[ {partName}]] flat[[ in {locations}]][[ ({polarityText})]] without twist or gap'
+    }
+  },
+  {
+    id: 'ASM_CLOSE_WELD_CASE',
+    family: 'ASSEMBLY',
+    shortName: { vi: 'Đóng sập vỏ / Hàn siêu âm', zh: '合盖扣紧 / 超音波熔接', en: 'Snap Cover / Ultrasonic Weld' },
+    baseCtSec: 2.2,
+    perUnitCtSec: 0,
+    defaultTool: null,
+    promptConfig: {
+      focusTool: 'REGION_BOX',
+      hintVi: 'Khoanh khớp ngàm đóng nắp vỏ hoặc thông số máy hàn siêu âm.'
+    },
+    templates: {
+      vi: 'Đóng khít vỏ[[ {partName}]][[ tại {locations}]] vào hết ngàm[[ ({toolSpec})]], khe vỏ đều không kẹp dây',
+      zh: '合上外壳[[{partName}]][[对准 {locations} ]]压合扣紧[[（{toolSpec}）]]，缝隙均匀无夹线',
+      en: 'Close cover[[ {partName}]][[ at {locations}]] until fully snapped/welded[[ ({toolSpec})]] with even seam'
+    }
+  },
+  {
+    id: 'ASM_TORQUE_MARK',
+    family: 'ASSEMBLY',
+    shortName: { vi: 'Chấm sơn dấu lực vít', zh: '螺丝点漆标记', en: 'Apply Torque Seal Mark' },
+    baseCtSec: 1.2,
+    perUnitCtSec: 0.6,
+    defaultTool: { name: 'Bút sơn đánh dấu lực (Torque Marker)', spec: '' },
+    promptConfig: {
+      focusTool: 'SEQ_PIN',
+      hintVi: 'Đánh số các đầu vít công suất / thanh đồng cần chấm sơn xác nhận lực.'
+    },
+    templates: {
+      vi: 'Kiểm đủ vít và chấm sơn đánh dấu lực lên[[ {qty}]] đầu vít[[ tại {locations}]]',
+      zh: '确认无漏锁后，[[于 {locations} 处]]对[[ {qty} 颗]]螺丝头点漆标记',
+      en: 'Verify all screws tight and apply torque seal mark on[[ {qty}]] screw heads[[ at {locations}]]'
     }
   },
   {
     id: 'ASM_PASTE_LABEL',
     family: 'ASSEMBLY',
-    shortName: { vi: 'Dán Tem / Foam / Băng keo Mylar', zh: '粘贴标签 / 泡棉 / 麦拉', en: 'Apply Label / Foam / Mylar Tape' },
-    baseCtSec: 1.5,
-    perUnitCtSec: 2.2,
-    defaultTool: { name: 'Nhíp chống tĩnh điện (ESD Tweezers)', spec: '' },
+    shortName: { vi: 'Dán Tem / Foam / Footpad', zh: '贴标签 / 泡棉 / 脚垫', en: 'Apply Label / Foam / Footpad' },
+    baseCtSec: 1.4,
+    perUnitCtSec: 1.8,
+    defaultTool: { name: 'Nhíp ESD (ESD Tweezers)', spec: '' },
     promptConfig: {
       focusTool: 'REGION_BOX',
-      hintVi: 'Khoanh khung vị trí dán tem / Foam và nhập Mã liệu.'
+      hintVi: 'Khoanh ô định vị dán tem thông số, tem MAC/SN, đệm Foam hoặc Footpad chuột/phím.'
     },
     templates: {
-      vi: 'Bóc[[ {partName}]][[ ({qty} pcs)]] dán ngay ngắn vào khung định vị[[ {locations}]][[ ({polarityText})]], miết phẳng đều bề mặt',
-      zh: '撕取[[{partName}]][[ ({qty}pcs)]]对准[[ {locations}]]定位框端正粘贴[[（{polarityText}）]]并按压抚平',
-      en: 'Peel[[ {partName}]][[ ({qty} pcs)]] and apply squarely inside[[ {locations}]] alignment frame[[ ({polarityText})]], pressing flat'
+      vi: 'Dán[[ {qty}]] tấm[[ {partName}]] ngay ngắn[[ vào khung {locations}]][[ ({polarityText})]], miết phẳng',
+      zh: '将[[ {qty} 贴]]标签/辅料[[{partName}]][[对准 {locations} ]]粘贴[[（{polarityText}）]]并压平',
+      en: 'Apply[[ {qty}]] label/pad[[ {partName}]][[ inside {locations}]][[ ({polarityText})]] and press flat'
+    }
+  },
+  {
+    id: 'ASM_PLACE_JIG',
+    family: 'ASSEMBLY',
+    shortName: { vi: 'Đặt cụm chi tiết vào Jig lắp', zh: '半成品放入组装治具', en: 'Place Unit in Assembly Jig' },
+    baseCtSec: 2.0,
+    perUnitCtSec: 0,
+    defaultTool: { name: 'Jig lắp ráp (Assembly Jig)', spec: '' },
+    promptConfig: {
+      focusTool: 'REGION_BOX',
+      hintVi: 'Khoanh lòng khuôn định vị đặt bán thành phẩm.'
+    },
+    templates: {
+      vi: 'Đặt cụm[[ {partName}]] vào lòng Jig[[ ({polarityText})]], nằm phẳng không kênh',
+      zh: '将半成品[[{partName}]]放入治具定位槽[[（{polarityText}）]]，确认平贴到位',
+      en: 'Place sub-assembly[[ {partName}]] flat into assembly jig[[ ({polarityText})]]'
+    }
+  },
+  {
+    id: 'ASM_CHECK_MAT',
+    family: 'ASSEMBLY',
+    shortName: { vi: 'Kiểm vật tư trước lắp', zh: '组装前物料点检', en: 'Check Material Appearance' },
+    baseCtSec: 1.8,
+    perUnitCtSec: 0.4,
+    defaultTool: null,
+    promptConfig: {
+      focusTool: 'REGION_BOX',
+      hintVi: 'Khoanh bề mặt vỏ / ống kính / phím cần kiểm trầy xước trước khi lắp.'
+    },
+    templates: {
+      vi: 'Kiểm tra vật tư[[ {partName}]] đúng chủng loại, bề mặt không trầy xước hay nứt vỡ',
+      zh: '点检物料[[{partName}]]规格无误，表面无刮伤、裂纹或异物',
+      en: 'Verify material[[ {partName}]] type and check surface has no scratch or crack'
     }
   },
 
-  // ===================== 6. TEST =====================
+  // ===================== 6. TEST (ICT, AN TOÀN HI-POT, BURN-IN, FCT / RF / AV) =====================
   {
     id: 'TST_LOAD_FIXTURE',
     family: 'TEST',
-    shortName: { vi: 'Đặt sản phẩm vào Jig Test & Hạ cần ép', zh: '放入测试治具并下压', en: 'Load DUT into Test Fixture' },
-    baseCtSec: 3.0,
+    shortName: { vi: 'Gá Jig Test & Cắm đầu đo', zh: '放入测试治具并接线', en: 'Load Test Fixture & Probes' },
+    baseCtSec: 2.8,
     perUnitCtSec: 0,
     defaultTool: { name: 'Jig đo kiểm (Test Fixture)', spec: '' },
     promptConfig: {
       focusTool: 'REGION_BOX',
-      hintVi: 'Khoanh vị trí đặt sản phẩm và tay gạt / nút nhấn đóng Jig Test.'
+      hintVi: 'Khoanh giắc cắm nguồn/tín hiệu và cần gạt khóa Jig Test.'
     },
     templates: {
-      vi: 'Đặt sản phẩm khớp vào lòng[[ {toolName}]], hạ tay ép / kết nối đầu đo[[ tại {locations}]] chắc chắn[[ ({toolSpec})]]',
-      zh: '将待测品平稳放入[[{toolName}]]定位槽内，下压手柄/连接[[ {locations}]]测试接头到位[[（{toolSpec}）]]',
-      en: 'Place unit squarely into[[ {toolName}]], lower clamp handle and engage test probes[[ at {locations}]][[ ({toolSpec})]]'
+      vi: 'Đặt sản phẩm vào Jig đo, cắm đầu đo / hạ cần ép[[ tại {locations}]] chắc chắn',
+      zh: '将待测品放入测试治具，接好[[ {locations}]]测试端/下压手柄到位',
+      en: 'Load unit into test fixture and engage probes/clamp[[ at {locations}]]'
     }
   },
   {
     id: 'TST_RUN_JUDGE',
     family: 'TEST',
-    shortName: { vi: 'Quét mã chạy Test & Phân loại PASS / FAIL', zh: '扫码启动测试并判定良品/不良', en: 'Run Test & Judge PASS / FAIL' },
-    baseCtSec: 4.5,
+    shortName: { vi: 'Chạy FCT/ATE & Phân loại PASS/FAIL', zh: '扫码测试并判定良品', en: 'Run FCT/ATE & Judge PASS/FAIL' },
+    baseCtSec: 4.0,
     perUnitCtSec: 0,
-    defaultTool: { name: 'Hệ thống phần mềm Test & Súng Scan', spec: '' },
+    defaultTool: { name: 'Hệ thống Test ATE & Súng Scan', spec: '' },
     promptConfig: {
       focusTool: 'REGION_BOX',
-      hintVi: 'Khoanh vùng màn hình hiển thị kết quả xanh PASS / đỏ FAIL; điền tên chương trình Test vào Thông số.'
+      hintVi: 'Khoanh vùng màn hình báo PASS/FAIL; nhập tên chương trình Test vào Thông số.'
     },
     templates: {
-      vi: 'Quét mã khởi động chương trình[[ {toolSpec}]] và quan sát màn hình[[ tại {locations}]]: báo xanh PASS thì chuyển trạm sau; báo đỏ FAIL thì cách ly vào khay NG',
-      zh: '扫码启动[[ {toolSpec}]]测试程序并确认[[ {locations}]]屏幕结果：显示绿色PASS流入下工位，红色FAIL贴标放入不良盒',
-      en: 'Scan to start[[ {toolSpec}]] test program and check[[ {locations}]] display: pass green PASS unit downstream; isolate red FAIL unit in NG bin'
+      vi: 'Quét mã chạy Test[[ ({toolSpec})]], xem kết quả[[ tại {locations}]]: PASS chuyển tiếp, FAIL bỏ khay NG',
+      zh: '扫码启动测试[[（{toolSpec}）]]，确认[[ {locations}]]结果：PASS流下站，FAIL贴标入NG盒',
+      en: 'Scan to run test[[ ({toolSpec})]] and check[[ {locations}]]: pass PASS unit; isolate FAIL in NG bin'
+    }
+  },
+  {
+    id: 'TST_HIPOT_SAFETY',
+    family: 'TEST',
+    shortName: { vi: 'Đo An toàn điện Hi-Pot / Tiếp địa', zh: '安规耐压测试 (Hi-Pot)', en: 'Run Hi-Pot Safety Test' },
+    baseCtSec: 4.2,
+    perUnitCtSec: 0,
+    defaultTool: { name: 'Máy đo an toàn điện (Hi-Pot Tester)', spec: 'AC 3.0kV / 3s' },
+    promptConfig: {
+      focusTool: 'REGION_BOX',
+      hintVi: 'Khoanh cổng AC Input & DC Output kết nối máy đo Hi-Pot (Nguồn Laptop / Nguồn AI).'
+    },
+    templates: {
+      vi: 'Kết nối đầu đo AC/DC[[ tại {locations}]], chạy kiểm Hi-Pot[[ ({toolSpec})]] và xác nhận báo PASS',
+      zh: '接好[[ {locations}]]AC/DC测试线，启动安规耐压测试[[（{toolSpec}）]]并确认PASS',
+      en: 'Connect AC/DC leads[[ at {locations}]], run Hi-Pot test[[ ({toolSpec})]], and confirm PASS'
+    }
+  },
+  {
+    id: 'TST_BURNIN_AGING',
+    family: 'TEST',
+    shortName: { vi: 'Cắm tải Lão hóa (Burn-in)', zh: '上架通电老化 (Burn-in)', en: 'Load Burn-in Aging Rack' },
+    baseCtSec: 3.5,
+    perUnitCtSec: 0,
+    defaultTool: { name: 'Xe / Tủ lão hóa tải (Burn-in Rack)', spec: '' },
+    promptConfig: {
+      focusTool: 'REGION_BOX',
+      hintVi: 'Khoanh khe cắm tải và đèn báo trạng thái trên xe Burn-in.'
+    },
+    templates: {
+      vi: 'Cắm sản phẩm lên kệ Burn-in[[ tại {locations}]], cấp tải lão hóa[[ ({toolSpec})]] và kiểm đèn báo',
+      zh: '将产品接入老化架[[ {locations}]]，通电负载老化[[（{toolSpec}）]]并确认指示灯正常',
+      en: 'Plug unit into burn-in slot[[ at {locations}]], apply aging load[[ ({toolSpec})]], and check LED'
+    }
+  },
+  {
+    id: 'TST_PERIPHERAL_AV_RF',
+    family: 'TEST',
+    shortName: { vi: 'Test Phím / Chuột / Hình ảnh / Âm thanh', zh: '按键/光学/音视频功能点检', en: 'Test Keys / Optical / Audio-Video' },
+    baseCtSec: 4.5,
+    perUnitCtSec: 0,
+    defaultTool: { name: 'Trạm Test Chức năng', spec: '' },
+    promptConfig: {
+      focusTool: 'REGION_BOX',
+      hintVi: 'Khoanh cụm phím/con lăn (Phím/Chuột), ống kính/loa/mic (Camera/Chuông) hoặc đèn RF (Wifi).'
+    },
+    templates: {
+      vi: 'Thao tác kiểm tra chức năng[[ tại {locations}]] theo màn hình[[ ({toolSpec})]], xác nhận 100% PASS',
+      zh: '按屏幕提示逐项测试[[ {locations}]]功能[[（{toolSpec}）]]，确认全部项目PASS',
+      en: 'Test functional items[[ at {locations}]] per screen prompt[[ ({toolSpec})]] and confirm 100% PASS'
     }
   },
 
-  // ===================== 7. PACKING =====================
+  // ===================== 7. PACKING (VỆ SINH, PHỤ KIỆN, TÚI/KHAY & ĐÓNG THÙNG) =====================
   {
     id: 'PK_FINAL_VERIFY',
     family: 'PACKING',
-    shortName: { vi: 'Vệ sinh & Đối chiếu ngoại quan / Tem cuối', zh: '外观清洁及终检核对标签', en: 'Final Clean & Label Verification' },
-    baseCtSec: 3.0,
+    shortName: { vi: 'Vệ sinh & Đối chiếu tem cuối', zh: '外观清洁及核对标签', en: 'Final Clean & Label Check' },
+    baseCtSec: 2.8,
     perUnitCtSec: 0,
-    defaultTool: { name: 'Khăn phòng sạch (Cleanroom Wiper)', spec: '' },
+    defaultTool: { name: 'Khăn sạch không bụi', spec: '' },
     promptConfig: {
       focusTool: 'REGION_BOX',
-      hintVi: 'Khoanh các vị trí bề mặt & tem S/N cần kiểm xác nhận lần cuối trước khi vô bọc.'
+      hintVi: 'Khoanh bề mặt sản phẩm và tem S/N / MAC cần kiểm trước khi đóng gói.'
     },
     templates: {
-      vi: 'Vệ sinh sạch bề mặt sản phẩm, kiểm tra ngoại quan lần cuối và đối chiếu tem mã vạch[[ tại {locations}]] rõ nét, không bong tróc',
-      zh: '擦拭清洁产品表面，终检外观无异常并核对[[ {locations}]]条码标签清晰完整无翘起',
-      en: 'Wipe product surface clean, perform final cosmetic check, and verify barcode label[[ at {locations}]] is legible and intact'
+      vi: 'Vệ sinh sạch bề mặt, kiểm tra ngoại quan và đối chiếu tem mã vạch[[ tại {locations}]] rõ nét',
+      zh: '清洁产品表面无脏污刮伤，核对[[ {locations}]]条码标签清晰完整',
+      en: 'Wipe exterior clean, inspect cosmetics, and verify barcode label[[ at {locations}]] is legible'
     }
   },
   {
     id: 'PK_BAG_TRAY',
     family: 'PACKING',
-    shortName: { vi: 'Cho vào túi ESD / Xếp khay vách ngăn', zh: '装防静电袋 / 摆入吸塑托盘', en: 'Pack into ESD Bag / Partition Tray' },
-    baseCtSec: 2.5,
+    shortName: { vi: 'Bó dây, Vào túi ESD / Xếp khay', zh: '扎线装袋及摆入托盘', en: 'Bag Unit & Arrange in Tray' },
+    baseCtSec: 2.4,
+    perUnitCtSec: 0.9,
+    defaultTool: null,
+    promptConfig: {
+      focusTool: 'REGION_BOX',
+      hintVi: 'Khoanh chiều đặt sản phẩm vào túi ESD, khay vách ngăn hoặc hộp màu.'
+    },
+    templates: {
+      vi: 'Cho sản phẩm vào túi/khay[[ {partName}]][[ tại {locations}]][[ ({polarityText})]], xếp đúng chiều',
+      zh: '将良品装入包装袋/托盘[[{partName}]][[ {locations}]][[（{polarityText}）]]，按方向整齐摆放',
+      en: 'Place unit into bag/tray[[ {partName}]][[ at {locations}]][[ ({polarityText})]] in proper orientation'
+    }
+  },
+  {
+    id: 'PK_KITTING_ACCESSORY',
+    family: 'PACKING',
+    shortName: { vi: 'Bỏ phụ kiện / Sách HDSD / Cáp', zh: '放入配件 / 说明书', en: 'Pack Accessories & Manual' },
+    baseCtSec: 2.0,
     perUnitCtSec: 1.0,
     defaultTool: null,
     promptConfig: {
       focusTool: 'REGION_BOX',
-      hintVi: 'Điền Mã liệu túi ESD / khay nhựa và chiều xếp sản phẩm vào khay.'
+      hintVi: 'Khoanh ngăn đặt cáp nguồn, đầu thu USB, bộ ốc treo hoặc sách hướng dẫn trong hộp.'
     },
     templates: {
-      vi: 'Cho sản phẩm vào[[ {partName}]][[ ({qty} pcs)]] đúng chiều quy định[[ ({polarityText})]], xếp gọn vào khay bảo vệ',
-      zh: '将良品装入[[{partName}]][[ ({qty}pcs)]][[（{polarityText}）]]，按规定方向整齐摆入包装托盘内',
-      en: 'Place OK unit into[[ {partName}]][[ ({qty} pcs)]][[ ({polarityText})]] and arrange neatly in protective tray'
+      vi: 'Đặt đủ[[ {qty}]] phụ kiện[[ {partName}]][[ vào ngăn {locations}]] trong hộp, không để sót',
+      zh: '将[[ {qty} 件]]配件[[{partName}]]放入盒内[[ {locations}]]，确认齐全无漏装',
+      en: 'Place[[ {qty}]] accessory[[ {partName}]] into box[[ at {locations}]]; verify nothing is missing'
     }
   },
   {
     id: 'PK_SEAL_CARTON',
     family: 'PACKING',
-    shortName: { vi: 'Đóng thùng Carton, Dán tem thùng & Quét MES', zh: '封箱、贴外箱标并扫码核对', en: 'Seal Carton, Apply Outer Label & Scan' },
-    baseCtSec: 4.5,
+    shortName: { vi: 'Đóng thùng, Dán tem & Quét MES', zh: '封箱、贴标及扫码过站', en: 'Seal Carton, Label & Scan' },
+    baseCtSec: 4.0,
     perUnitCtSec: 0,
-    defaultTool: { name: 'Băng keo đóng thùng & Súng Scan', spec: '' },
+    defaultTool: { name: 'Băng keo & Súng Scan MES', spec: '' },
     promptConfig: {
       focusTool: 'REGION_BOX',
-      hintVi: 'Khoanh góc dán tem thùng ngoài (Carton Label) và điền mã thùng / băng keo.'
+      hintVi: 'Khoanh vị trí dán tem thùng ngoài (Carton Label).'
     },
     templates: {
-      vi: 'Kiểm đủ số lượng trong thùng[[ {partName}]], dán kín băng keo chữ H, dán tem Carton[[ tại góc {locations}]] và quét đối chiếu hệ thống',
-      zh: '核对装箱数量无误后使用[[{partName}]]工字封箱，于[[ {locations}]]处端正粘贴外箱标签并扫码核对',
-      en: 'Verify full carton quantity[[ in {partName}]], H-seal carton, apply outer carton label[[ at {locations}]], and scan to confirm'
+      vi: 'Kiểm đủ số lượng, dán kín thùng[[ {partName}]], dán tem thùng[[ tại {locations}]] và quét mã MES',
+      zh: '核对数量无误后封好外箱[[{partName}]]，[[于 {locations} ]]贴外箱标并扫码过站',
+      en: 'Verify full quantity, seal carton[[ {partName}]], apply carton label[[ at {locations}]], and scan MES'
     }
   }
 ];
 
 /**
- * Detect Station Family from a user-entered Station Label (e.g. "Input", "HI1", "DIP2", "VI1", "A1", "FT1", "PK1").
+ * Detect Station Family from a user-entered Station Label (e.g. "Input", "HI1", "DIP2", "WS1", "VI1", "A1", "HIPOT1", "FT1", "PK1").
  */
 export function detectStationFamily(stationCode = '') {
   const clean = String(stationCode || '').trim().toUpperCase().replace(/[^A-Z]/g, '');
@@ -624,7 +881,7 @@ export function buildDefaultStationTitle(stationCode = '', familyId = null) {
   const suffix = numMatch ? ` ${numMatch[1]}` : '';
   return {
     vi: `${fam.defaultTitle.vi}${suffix}`,
-    zh: `${fam.defaultTitle.zh.replace(/\s*\(.*\)$/, '')}${suffix}`,
+    zh: `${fam.defaultTitle.zh}${suffix}`,
     en: `${fam.defaultTitle.en}${suffix}`
   };
 }
@@ -649,91 +906,85 @@ function extractLibraryState(libOrProject) {
 
 export function getEffectivePolarityOptions(libOrProject = null) {
   const { polarityOverrides } = extractLibraryState(libOrProject);
-  const result = {};
-  for (const [key, base] of Object.entries(POLARITY_OPTIONS)) {
-    const ov = polarityOverrides[key];
-    result[key] = ov
+  const out = {};
+  for (const [k, def] of Object.entries(POLARITY_OPTIONS)) {
+    const ov = polarityOverrides[k];
+    out[k] = ov
       ? {
-          ...base,
-          label: ov.label || base.label,
-          text: { ...base.text, ...(ov.text || {}) },
+          ...def,
+          label: ov.label ?? def.label,
+          text: {
+            vi: ov.text?.vi ?? def.text.vi,
+            zh: ov.text?.zh ?? def.text.zh,
+            en: ov.text?.en ?? def.text.en
+          },
           isOverridden: true
         }
-      : { ...base, isOverridden: false };
+      : { ...def, text: { ...def.text }, isOverridden: false };
   }
-  return result;
+  return out;
 }
 
-export function savePolarityOverride(project, polarityId, { label, vi, zh, en }) {
+export function savePolarityOverride(project, polarityId, updated) {
   if (!POLARITY_OPTIONS[polarityId]) return;
   project.polarityOverrides = project.polarityOverrides || {};
   project.polarityOverrides[polarityId] = {
-    label: String(label || POLARITY_OPTIONS[polarityId].label).trim(),
+    label: updated.label ?? POLARITY_OPTIONS[polarityId].label,
     text: {
-      vi: String(vi ?? '').trim(),
-      zh: String(zh ?? '').trim(),
-      en: String(en ?? '').trim()
+      vi: updated.vi ?? POLARITY_OPTIONS[polarityId].text.vi,
+      zh: updated.zh ?? POLARITY_OPTIONS[polarityId].text.zh,
+      en: updated.en ?? POLARITY_OPTIONS[polarityId].text.en
     }
   };
 }
 
 export function resetPolarityOverride(project, polarityId) {
-  if (project?.polarityOverrides && project.polarityOverrides[polarityId]) {
+  if (project.polarityOverrides) {
     delete project.polarityOverrides[polarityId];
   }
 }
 
-function mergeBuiltinWithOverride(builtin, ov) {
-  if (!ov) return { ...builtin, isBuiltin: true, isOverridden: false };
-  return {
-    ...builtin,
-    ...ov,
-    id: builtin.id,
-    isBuiltin: true,
-    isOverridden: true,
-    shortName: { ...builtin.shortName, ...(ov.shortName || {}) },
-    defaultTool: ov.defaultTool !== undefined ? ov.defaultTool : builtin.defaultTool,
-    promptConfig: { ...builtin.promptConfig, ...(ov.promptConfig || {}) },
-    templates: { ...builtin.templates, ...(ov.templates || {}) }
-  };
-}
-
-/**
- * Return the full effective list of Action Labels (Built-in merged with user overrides + Custom labels).
- */
-export function getAllEffectiveActionLabels(libOrProject) {
+export function getAllEffectiveActionLabels(libOrProject = null) {
   const { customActionLabels, labelOverrides, deletedBuiltinIds } = extractLibraryState(libOrProject);
-  const hiddenSet = new Set(deletedBuiltinIds || []);
+  const deletedSet = new Set(deletedBuiltinIds);
 
-  const mergedBuiltins = BUILTIN_ACTION_LABELS
-    .filter((b) => !hiddenSet.has(b.id))
-    .map((b) => mergeBuiltinWithOverride(b, labelOverrides[b.id]));
+  const builtins = BUILTIN_ACTION_LABELS.filter((b) => !deletedSet.has(b.id)).map((b) => {
+    const ov = labelOverrides[b.id];
+    if (!ov) {
+      return { ...b, isBuiltin: true, isOverridden: false };
+    }
+    return {
+      ...b,
+      ...ov,
+      id: b.id,
+      shortName: { ...b.shortName, ...(ov.shortName || {}) },
+      templates: { ...b.templates, ...(ov.templates || {}) },
+      defaultTool: ov.defaultTool !== undefined ? ov.defaultTool : b.defaultTool,
+      promptConfig: { ...b.promptConfig, ...(ov.promptConfig || {}) },
+      isBuiltin: true,
+      isOverridden: true
+    };
+  });
 
-  const customs = (customActionLabels || []).map((c) => ({
+  const customs = customActionLabels.map((c) => ({
     ...c,
-    isCustom: true,
     isBuiltin: false,
-    isOverridden: false
+    isCustom: true
   }));
 
-  return [...mergedBuiltins, ...customs];
+  return [...builtins, ...customs];
 }
 
 export function getActionLabelsForFamily(familyId, libOrProject = null) {
   const all = getAllEffectiveActionLabels(libOrProject);
   const primary = all.filter((a) => a.family === familyId);
   const others = all.filter((a) => a.family !== familyId);
-  return { primary, others, all };
+  return { primary, others };
 }
 
 export function findActionLabelById(actionLabelId, libOrProject = null) {
   const all = getAllEffectiveActionLabels(libOrProject);
-  return (
-    all.find((a) => a.id === actionLabelId) ||
-    BUILTIN_ACTION_LABELS.find((a) => a.id === actionLabelId) ||
-    all[0] ||
-    BUILTIN_ACTION_LABELS[0]
-  );
+  return all.find((a) => a.id === actionLabelId) || all[0] || BUILTIN_ACTION_LABELS[0];
 }
 
 /**
@@ -802,6 +1053,16 @@ export function resetOrDeleteActionLabel(project, actionLabelId) {
   return { action: 'DELETED_CUSTOM' };
 }
 
+/**
+ * Reset all built-in label & polarity overrides back to the latest factory standard while preserving custom labels.
+ */
+export function resetAllBuiltinOverrides(project) {
+  if (!project) return;
+  project.labelOverrides = {};
+  project.polarityOverrides = {};
+  project.deletedBuiltinIds = [];
+}
+
 export function createCustomActionLabel({
   family = 'ASSEMBLY',
   shortVi = 'Thao tác mới',
@@ -810,7 +1071,7 @@ export function createCustomActionLabel({
   templateVi = '',
   templateZh = '',
   templateEn = '',
-  baseCtSec = 2.5,
+  baseCtSec = 2.0,
   perUnitCtSec = 0,
   defaultTool = null,
   focusTool = 'REGION_BOX',

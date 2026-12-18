@@ -11,6 +11,7 @@ import {
   createSubMedia,
   reindexProject
 } from '../core/schema.js';
+import { LIB_SCHEMA_VERSION } from '../core/labelRegistry.js';
 
 const DB_NAME = 'moi_studio_standalone_v1';
 const DB_VER = 1;
@@ -58,8 +59,23 @@ export async function idbSet(storeName, key, val) {
   });
 }
 
+function stripLegacyPartCodeFromTemplates(templates = {}) {
+  const out = { ...templates };
+  for (const lg of ['vi', 'zh', 'en']) {
+    if (typeof out[lg] === 'string') {
+      out[lg] = out[lg]
+        .replace(/\[\[\s*[（(]?\s*\{\s*partCode\s*\}\s*[)）]?\s*\]\]/g, '')
+        .replace(/[（(]\s*\{\s*partCode\s*\}\s*[)）]/g, '')
+        .replace(/\{\s*partCode\s*\}/g, '')
+        .trim();
+    }
+  }
+  return out;
+}
+
 export async function saveGlobalLibraryFromProject(project) {
   const libPayload = {
+    schemaVer: LIB_SCHEMA_VERSION,
     labelOverrides: project.labelOverrides || {},
     polarityOverrides: project.polarityOverrides || {},
     customActionLabels: project.customActionLabels || [],
@@ -71,8 +87,25 @@ export async function saveGlobalLibraryFromProject(project) {
 export async function applyGlobalLibraryToProject(project) {
   const savedLib = await idbGet('kv', 'global_library_v1');
   if (!savedLib) return project;
-  project.labelOverrides = { ...(savedLib.labelOverrides || {}), ...(project.labelOverrides || {}) };
-  project.polarityOverrides = { ...(savedLib.polarityOverrides || {}), ...(project.polarityOverrides || {}) };
+
+  // When upgrading from schema v1 -> v2, reset stale verbose v1 built-in overrides
+  // so the concise v2 process library takes effect immediately, while keeping all custom labels!
+  const isCurrentSchema = savedLib.schemaVer === LIB_SCHEMA_VERSION;
+  if (isCurrentSchema) {
+    const cleanedOverrides = {};
+    for (const [k, ov] of Object.entries(savedLib.labelOverrides || {})) {
+      cleanedOverrides[k] = {
+        ...ov,
+        templates: stripLegacyPartCodeFromTemplates(ov.templates || {})
+      };
+    }
+    project.labelOverrides = { ...cleanedOverrides, ...(project.labelOverrides || {}) };
+    project.polarityOverrides = { ...(savedLib.polarityOverrides || {}), ...(project.polarityOverrides || {}) };
+  } else {
+    project.labelOverrides = project.labelOverrides || {};
+    project.polarityOverrides = project.polarityOverrides || {};
+  }
+
   project.deletedBuiltinIds = Array.from(
     new Set([...(savedLib.deletedBuiltinIds || []), ...(project.deletedBuiltinIds || [])])
   );
@@ -80,8 +113,14 @@ export async function applyGlobalLibraryToProject(project) {
   for (const lbl of savedLib.customActionLabels || []) {
     if (!existingIds.has(lbl.id)) {
       project.customActionLabels = project.customActionLabels || [];
-      project.customActionLabels.push(lbl);
+      project.customActionLabels.push({
+        ...lbl,
+        templates: stripLegacyPartCodeFromTemplates(lbl.templates || {})
+      });
     }
+  }
+  if (!isCurrentSchema) {
+    await saveGlobalLibraryFromProject(project);
   }
   return project;
 }
@@ -161,7 +200,7 @@ function makeTechDiagramDataUrl({ title, subtitle, bg = '#1e293b', boardColor = 
 export function buildDemoPthLineProject() {
   // Station 1: Input
   const stInput = createStation('Input', {
-    stationTitle: { vi: 'Đầu chuyền PTH & Gá khuôn', zh: '投入及装治具 (Input)', en: 'PTH Input & Carrier Load' }
+    stationTitle: { vi: 'Đầu chuyền & Gá khuôn', zh: '投入及装治具', en: 'Line Input & Carrier Load' }
   });
 
   const subIn11 = createSubMedia(
@@ -270,7 +309,7 @@ export function buildDemoPthLineProject() {
 
   // Station 2: HI1 (DIP1)
   const stHi1 = createStation('HI1', {
-    stationTitle: { vi: 'Cắm linh kiện PTH 1', zh: '手插工位 1 (HI1)', en: 'Hand Insertion 1' }
+    stationTitle: { vi: 'Cắm linh kiện PTH 1', zh: '手插插件 1', en: 'Hand Insertion 1' }
   });
 
   const subHi1 = createSubMedia(
@@ -315,7 +354,7 @@ export function buildDemoPthLineProject() {
     {
       params: {
         locations: ['T1'],
-        partName: 'Biến áp xung T1',
+        partName: 'Biến áp xung',
         partCode: '610-00892-01',
         qty: 1
       },
@@ -329,7 +368,7 @@ export function buildDemoPthLineProject() {
 
   // Station 3: VI1
   const stVi1 = createStation('VI1', {
-    stationTitle: { vi: 'Kiểm ngoại quan sau hàn sóng', zh: '炉后目检 (VI1)', en: 'Post-Wave Visual Inspection' }
+    stationTitle: { vi: 'Kiểm ngoại quan sau hàn', zh: '炉后目检 1', en: 'Post-Wave Visual Inspect' }
   });
 
   const subVi1 = createSubMedia(
@@ -362,7 +401,7 @@ export function buildDemoPthLineProject() {
 
   // Station 4: A1 (Assembly)
   const stA1 = createStation('A1', {
-    stationTitle: { vi: 'Lắp ráp vỏ & Khóa vít 1', zh: '组装锁螺丝 (A1)', en: 'Housing Assembly & Screw 1' }
+    stationTitle: { vi: 'Lắp ráp vỏ & Bắt vít', zh: '组装及锁螺丝', en: 'Housing Assembly & Screw' }
   });
 
   const subA1 = createSubMedia(
@@ -370,7 +409,7 @@ export function buildDemoPthLineProject() {
     {
       imageDataUrl: makeTechDiagramDataUrl({
         title: 'CHECK HOUSING & PCBA',
-        subtitle: 'Kiểm tra vỏ dưới Housing không trầy xước',
+        subtitle: 'Kiểm tra vỏ dưới không trầy xước',
         boardColor: '#374151',
         pads: [{ x: 400, y: 290, r: 28, name: 'BTM-CASE' }]
       }),
@@ -379,7 +418,7 @@ export function buildDemoPthLineProject() {
     },
     [],
     {
-      params: { partName: 'Vỏ dưới (Bottom Housing)', partCode: '701-88210-A', qty: 1 }
+      params: { partName: 'Vỏ dưới', partCode: '701-88210-A', qty: 1 }
     }
   );
 
@@ -388,7 +427,7 @@ export function buildDemoPthLineProject() {
     {
       imageDataUrl: makeTechDiagramDataUrl({
         title: 'MOUNT HOUSING + PCBA INTO JIG',
-        subtitle: 'Đặt vỏ dưới và lắp bản mạch PCBA khớp chốt Jig',
+        subtitle: 'Đặt cụm PCBA khớp chốt Jig lắp',
         boardColor: '#065f46',
         pads: [{ x: 400, y: 290, r: 26, name: 'ASSY-JIG' }]
       }),
@@ -397,7 +436,7 @@ export function buildDemoPthLineProject() {
     },
     [],
     {
-      params: { partName: 'Cụm PCBA + Housing', polarity: 'ARROW_DIR', toolName: 'Jig lắp ráp A1' }
+      params: { partName: 'Cụm PCBA', polarity: 'ARROW_DIR', toolName: 'Jig lắp ráp' }
     }
   );
 
@@ -406,7 +445,7 @@ export function buildDemoPthLineProject() {
     {
       imageDataUrl: makeTechDiagramDataUrl({
         title: 'FASTEN 3x M2.5 SCREWS',
-        subtitle: 'Bắn 3 vít M2.5 theo thứ tự ① -> ② -> ③',
+        subtitle: 'Bắt 3 vít M2.5 theo thứ tự ① -> ② -> ③',
         boardColor: '#0f5132',
         pads: [
           { x: 220, y: 200, r: 16, name: 'S1' },
@@ -420,10 +459,10 @@ export function buildDemoPthLineProject() {
     [],
     {
       params: {
-        partName: 'Vít M2.5×6 Ni',
+        partName: 'Vít M2.5×6',
         partCode: '97100-02506N',
         qty: 3,
-        toolName: 'Tô vít điện HIOS',
+        toolName: 'Tô vít điện',
         toolSpec: '2.0 ± 0.2 kgf·cm'
       },
       annotations: [

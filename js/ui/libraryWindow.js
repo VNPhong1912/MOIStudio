@@ -1,6 +1,6 @@
 /**
  * libraryWindow.js
- * Shared interactive 3-Language (Tiếng Việt · Tiếng Trung · Tiếng Anh) Library Window component.
+ * Shared interactive 3-Language (Tiếng Việt · Tiếng Trung · Tiếng Anh) Process-Based Library Window.
  * Powers BOTH:
  *  1. The instant popup <dialog> window inside index.html
  *  2. The detachable separate OS browser window (library.html) synced live via BroadcastChannel!
@@ -12,6 +12,7 @@ import {
   getAllEffectiveActionLabels,
   saveActionLabelUpdate,
   resetOrDeleteActionLabel,
+  resetAllBuiltinOverrides,
   createCustomActionLabel,
   getEffectivePolarityOptions,
   savePolarityOverride,
@@ -65,7 +66,7 @@ export class LibraryWindowController {
     this.onLibraryMutated?.();
     const statusEl = this.mountEl.querySelector('#libSyncStatus');
     if (statusEl) {
-      statusEl.textContent = 'Đã lưu & đồng bộ tức thì';
+      statusEl.textContent = 'Đã lưu & đồng bộ';
     }
   }
 
@@ -74,13 +75,30 @@ export class LibraryWindowController {
     if (!project) return;
 
     const allLabels = getAllEffectiveActionLabels(project);
+    const hasAnyOverrides =
+      Object.keys(project.labelOverrides || {}).length > 0 ||
+      Object.keys(project.polarityOverrides || {}).length > 0;
 
     const famButtons = [
       { id: 'ALL', label: `Tất cả (${allLabels.length})` },
-      ...Object.values(STATION_FAMILIES).map((f) => ({
-        id: f.id,
-        label: f.id === 'HI_DIP' ? 'HI / DIP' : f.id === 'VI_TU' ? 'VI / Bổ hàn' : f.nameVi.split('(')[0].trim()
-      })),
+      ...Object.values(STATION_FAMILIES).map((f) => {
+        const count = allLabels.filter((x) => x.family === f.id).length;
+        const shortFam =
+          f.id === 'INPUT'
+            ? 'Input'
+            : f.id === 'HI_DIP'
+            ? 'HI / DIP'
+            : f.id === 'WAVE'
+            ? 'Hàn sóng'
+            : f.id === 'VI_TU'
+            ? 'VI / Bổ hàn'
+            : f.id === 'ASSEMBLY'
+            ? 'Lắp ráp'
+            : f.id === 'TEST'
+            ? 'Đo kiểm / Test'
+            : 'Đóng gói';
+        return { id: f.id, label: `${shortFam} (${count})` };
+      }),
       { id: 'POLARITY', label: 'Cực tính (+/-)' }
     ];
 
@@ -107,19 +125,24 @@ export class LibraryWindowController {
           <div style="display:flex; align-items:center; gap:10px;">
             <span class="brand-badge">LIB</span>
             <div>
-              <div style="font-weight:800; font-size:14.5px;">Cửa Sổ Thư Viện Nội Dung &amp; Bản Dịch (Việt · Trung · Anh)</div>
-              <div style="font-size:11.5px; color:var(--text-muted);">Tự soạn hoặc dán trực tiếp nội dung 3 ngôn ngữ — tự động phối hợp với Khoanh vị trí, Mã liệu BOM và C.T.</div>
+              <div style="font-weight:800; font-size:14.5px;">Thư Viện Chuẩn Lưu Trình 3 Ngôn Ngữ (Việt · Trung · Anh)</div>
+              <div style="font-size:11.5px; color:var(--text-muted);">Chia theo lưu trình sản xuất — Chính xác, ngắn gọn, tự động ẩn biến trống &amp; không chèn mã P/N vào câu chữ</div>
             </div>
           </div>
-          <div style="display:flex; align-items:center; gap:8px;">
+          <div style="display:flex; align-items:center; gap:7px;">
             <span id="libSyncStatus" style="font-size:11.5px; color:var(--ok); font-weight:700;">Sẵn sàng</span>
+            ${
+              hasAnyOverrides
+                ? `<button id="btnLibResetBuiltins" class="btn btn-sm" type="button" title="Đặt lại toàn bộ mẫu gốc về bản chuẩn mới nhất (giữ nguyên các Label tự tạo)">↺ Chuẩn gốc</button>`
+                : ''
+            }
             <button id="btnLibExport" class="btn btn-sm" type="button">Xuất JSON</button>
             <button id="btnLibImport" class="btn btn-sm" type="button">Nhập JSON</button>
             <input id="fileLibImport" type="file" accept=".json" hidden />
             ${
               this.allowPopout
-                ? `<button id="btnLibPopout" class="btn btn-sm btn-library" type="button" title="Tách thành một cửa sổ trình duyệt độc lập (tiện dùng 2 màn hình hoặc copy từ Excel)">
-                     Tách cửa sổ riêng ↗
+                ? `<button id="btnLibPopout" class="btn btn-sm btn-library" type="button" title="Tách thành cửa sổ riêng">
+                     Cửa sổ riêng ↗
                    </button>`
                 : ''
             }
@@ -135,12 +158,12 @@ export class LibraryWindowController {
         <div class="lib-win-toolbar">
           <div class="fam-pills">${pillsHtml}</div>
           <div style="display:flex; align-items:center; gap:8px;">
-            <input id="libSearchBox" class="mini-input" style="width:210px; height:30px;" type="text" placeholder="Tìm Label hoặc câu chữ..." value="${esc(
+            <input id="libSearchBox" class="mini-input" style="width:220px; height:30px;" type="text" placeholder="Tìm nhanh (VI / ZH / EN)..." value="${esc(
               this.searchQuery
             )}" />
             ${
               this.activeFamily !== 'POLARITY'
-                ? `<button id="btnAddNewRow" class="btn btn-accent btn-sm" style="height:30px;" type="button">+ Thêm dòng Label mới</button>`
+                ? `<button id="btnAddNewRow" class="btn btn-accent btn-sm" style="height:30px;" type="button">+ Thêm Label</button>`
                 : ''
             }
           </div>
@@ -148,9 +171,9 @@ export class LibraryWindowController {
 
         <!-- Sticky Variable Insertion Helper -->
         <div class="var-insert-strip">
-          <span style="color:var(--text-muted); font-weight:600;">Chèn biến phối hợp hệ thống vào vị trí con trỏ:</span>
+          <span style="color:var(--text-muted); font-weight:600;">Chèn biến thông minh theo ô ngôn ngữ đang chọn:</span>
           ${varButtonsHtml}
-          <span style="color:var(--text-dim); margin-left:auto;">Mẹo: Nếu không nhập biến trên ảnh, cặp ngoặc quanh biến sẽ tự ẩn sạch.</span>
+          <span style="color:var(--text-dim); margin-left:auto;">Cụm [[...]] tự ẩn sạch nếu trên ảnh không có giá trị đó.</span>
         </div>
 
         <!-- 4-Column Spreadsheet Table -->
@@ -173,10 +196,10 @@ export class LibraryWindowController {
 
       container.innerHTML = `
         <div class="lib-grid-hdr">
-          <div>TÊN HIỂN THỊ CỰC TÍNH</div>
-          <div>CỤM TỪ TIẾNG VIỆT (VI)</div>
-          <div>CỤM TỪ TIẾNG TRUNG (ZH)</div>
-          <div>CỤM TỪ TIẾNG ANH (EN)</div>
+          <div>TÊN CỰC TÍNH / ĐỊNH HƯỚNG</div>
+          <div>CỤM TIẾNG VIỆT (VI)</div>
+          <div>CỤM TIẾNG TRUNG (ZH)</div>
+          <div>CỤM TIẾNG ANH (EN)</div>
         </div>
         ${rows
           .map(
@@ -188,14 +211,14 @@ export class LibraryWindowController {
                 <span style="font-size:10.5px; color:var(--text-dim); font-family:var(--font-mono);">${p.id}</span>
                 ${
                   p.isOverridden
-                    ? `<button type="button" class="icon-action" data-reset-pol="${p.id}" style="color:var(--amber);">↺ Khôi phục</button>`
+                    ? `<button type="button" class="icon-action" data-reset-pol="${p.id}" style="color:var(--amber);">↺ Gốc</button>`
                     : ''
                 }
               </div>
             </div>
-            <textarea class="lib-lang-area" data-pol-field="vi">${esc(p.text.vi)}</textarea>
-            <textarea class="lib-lang-area" data-pol-field="zh">${esc(p.text.zh)}</textarea>
-            <textarea class="lib-lang-area" data-pol-field="en">${esc(p.text.en)}</textarea>
+            <textarea class="lib-lang-area" data-lang-code="vi" data-pol-field="vi">${esc(p.text.vi)}</textarea>
+            <textarea class="lib-lang-area" data-lang-code="zh" data-pol-field="zh">${esc(p.text.zh)}</textarea>
+            <textarea class="lib-lang-area" data-lang-code="en" data-pol-field="en">${esc(p.text.en)}</textarea>
           </div>`
           )
           .join('')}
@@ -215,7 +238,9 @@ export class LibraryWindowController {
         rowEl.querySelectorAll('input, textarea').forEach((inp) => {
           inp.oninput = onEdit;
           if (inp.tagName === 'TEXTAREA') {
-            inp.onfocus = () => { this.lastFocusedInput = inp; };
+            inp.onfocus = () => {
+              this.lastFocusedInput = inp;
+            };
           }
         });
       });
@@ -224,7 +249,7 @@ export class LibraryWindowController {
         btn.onclick = () => {
           resetPolarityOverride(project, btn.dataset.resetPol);
           this._notifySaved();
-          this._renderTableRows();
+          this.render();
         };
       });
       return;
@@ -237,7 +262,10 @@ export class LibraryWindowController {
       if (this.activeFamily !== 'ALL' && lbl.family !== this.activeFamily) return false;
       if (!q) return true;
       return (
-        lbl.shortName.vi.toLowerCase().includes(q) ||
+        lbl.id.toLowerCase().includes(q) ||
+        (lbl.shortName.vi || '').toLowerCase().includes(q) ||
+        (lbl.shortName.zh || '').toLowerCase().includes(q) ||
+        (lbl.shortName.en || '').toLowerCase().includes(q) ||
         (lbl.templates.vi || '').toLowerCase().includes(q) ||
         (lbl.templates.zh || '').toLowerCase().includes(q) ||
         (lbl.templates.en || '').toLowerCase().includes(q)
@@ -256,27 +284,28 @@ export class LibraryWindowController {
 
     container.innerHTML = `
       <div class="lib-grid-hdr">
-        <div>LABEL &amp; HỌ CÔNG ĐOẠN</div>
-        <div>BẢN TIẾNG VIỆT (VI)</div>
-        <div>BẢN TIẾNG TRUNG (ZH)</div>
-        <div>BẢN TIẾNG ANH (EN)</div>
+        <div>LABEL, LƯU TRÌNH &amp; ĐỊNH MỨC C.T (s)</div>
+        <div>TIẾNG VIỆT (VI)</div>
+        <div>TIẾNG TRUNG GIẢN THỂ (ZH)</div>
+        <div>TIẾNG ANH (EN)</div>
       </div>
       ${
         filtered.length === 0
-          ? `<div style="padding:32px; text-align:center; color:var(--text-muted);">Không tìm thấy Label phù hợp. Bấm "+ Thêm dòng Label mới" để tạo.</div>`
+          ? `<div style="padding:32px; text-align:center; color:var(--text-muted);">Không tìm thấy Label phù hợp. Bấm "+ Thêm Label" để tạo mới.</div>`
           : filtered
               .map(
                 (lbl) => `
             <div class="lib-grid-row" data-row-id="${lbl.id}">
               <div class="lib-meta-cell">
                 <input type="text" data-field="shortVi" value="${esc(lbl.shortName.vi)}" placeholder="Tên Label..." />
-                <div style="display:grid; grid-template-columns:1fr 68px; gap:5px;">
-                  <select data-field="family">${famOptsFor(lbl.family)}</select>
-                  <input type="number" step="0.1" min="0" data-field="baseCtSec" value="${lbl.baseCtSec ?? 2.0}" title="Định mức C.T. cơ sở (giây)" />
+                <div style="display:grid; grid-template-columns:1fr 56px 56px; gap:4px;">
+                  <select data-field="family" title="Nhóm lưu trình">${famOptsFor(lbl.family)}</select>
+                  <input type="number" step="0.1" min="0" data-field="baseCtSec" value="${lbl.baseCtSec ?? 2.0}" title="C.T nền (giây)" />
+                  <input type="number" step="0.1" min="0" data-field="perUnitCtSec" value="${lbl.perUnitCtSec ?? 0}" title="+C.T mỗi đơn vị SL (giây/pcs)" />
                 </div>
                 <div style="display:flex; justify-content:space-between; align-items:center; margin-top:2px;">
                   <span style="font-size:10px; color:${lbl.isCustom ? 'var(--accent)' : lbl.isOverridden ? 'var(--amber)' : 'var(--text-dim)'}; font-weight:700;">
-                    ${lbl.isCustom ? 'Tự tạo' : lbl.isOverridden ? 'Đã sửa' : 'Mẫu sẵn'}
+                    ${lbl.isCustom ? 'Tự tạo' : lbl.isOverridden ? 'Đã chỉnh' : 'Chuẩn gốc'}
                   </span>
                   <div style="display:flex; gap:4px;">
                     <button type="button" class="icon-action" data-dup-id="${lbl.id}" title="Nhân bản dòng này">Nhân bản</button>
@@ -290,9 +319,9 @@ export class LibraryWindowController {
                   </div>
                 </div>
               </div>
-              <textarea class="lib-lang-area" data-field="tplVi" placeholder="Nhập nội dung Tiếng Việt...">${esc(lbl.templates?.vi || '')}</textarea>
-              <textarea class="lib-lang-area" data-field="tplZh" placeholder="输入中文内容...">${esc(lbl.templates?.zh || '')}</textarea>
-              <textarea class="lib-lang-area" data-field="tplEn" placeholder="Enter English instruction...">${esc(lbl.templates?.en || '')}</textarea>
+              <textarea class="lib-lang-area" data-lang-code="vi" data-field="tplVi" placeholder="Câu thao tác Tiếng Việt...">${esc(lbl.templates?.vi || '')}</textarea>
+              <textarea class="lib-lang-area" data-lang-code="zh" data-field="tplZh" placeholder="中文作业内容...">${esc(lbl.templates?.zh || '')}</textarea>
+              <textarea class="lib-lang-area" data-lang-code="en" data-field="tplEn" placeholder="English operation text...">${esc(lbl.templates?.en || '')}</textarea>
             </div>`
               )
               .join('')
@@ -314,6 +343,7 @@ export class LibraryWindowController {
             vi: rowEl.querySelector('[data-field="shortVi"]').value
           },
           baseCtSec: rowEl.querySelector('[data-field="baseCtSec"]').value,
+          perUnitCtSec: rowEl.querySelector('[data-field="perUnitCtSec"]').value,
           templates: {
             vi: rowEl.querySelector('[data-field="tplVi"]').value,
             zh: rowEl.querySelector('[data-field="tplZh"]').value,
@@ -340,7 +370,9 @@ export class LibraryWindowController {
         if (!src) return;
         const copy = createCustomActionLabel({
           family: src.family,
-          shortVi: `${src.shortName.vi} (Mới)`,
+          shortVi: `${src.shortName.vi} (Bản sao)`,
+          shortZh: src.shortName.zh,
+          shortEn: src.shortName.en,
           templateVi: src.templates.vi,
           templateZh: src.templates.zh,
           templateEn: src.templates.en,
@@ -352,7 +384,7 @@ export class LibraryWindowController {
         project.customActionLabels = project.customActionLabels || [];
         project.customActionLabels.unshift(copy);
         this._notifySaved();
-        this._renderTableRows();
+        this.render();
       };
     });
 
@@ -360,7 +392,7 @@ export class LibraryWindowController {
       btn.onclick = () => {
         resetOrDeleteActionLabel(project, btn.dataset.delId);
         this._notifySaved();
-        this._renderTableRows();
+        this.render();
       };
     });
   }
@@ -383,37 +415,48 @@ export class LibraryWindowController {
       };
     }
 
+    const btnResetAll = this.mountEl.querySelector('#btnLibResetBuiltins');
+    if (btnResetAll) {
+      btnResetAll.onclick = () => {
+        resetAllBuiltinOverrides(project);
+        this._notifySaved();
+        this.render();
+      };
+    }
+
     const btnAdd = this.mountEl.querySelector('#btnAddNewRow');
     if (btnAdd) {
       btnAdd.onclick = () => {
-        const fam = this.activeFamily !== 'ALL' && this.activeFamily !== 'POLARITY' ? this.activeFamily : 'HI_DIP';
+        const fam = this.activeFamily !== 'ALL' && this.activeFamily !== 'POLARITY' ? this.activeFamily : 'ASSEMBLY';
         const created = createCustomActionLabel({
           family: fam,
-          shortVi: 'Label mới',
+          shortVi: 'Thao tác mới',
           templateVi: '',
           templateZh: '',
           templateEn: '',
-          baseCtSec: 2.0
+          baseCtSec: 2.0,
+          perUnitCtSec: 0
         });
         project.customActionLabels = project.customActionLabels || [];
         project.customActionLabels.unshift(created);
         this._notifySaved();
-        this._renderTableRows();
+        this.render();
         const firstRowInput = this.mountEl.querySelector(`[data-row-id="${created.id}"] [data-field="shortVi"]`);
         firstRowInput?.focus();
         firstRowInput?.select();
       };
     }
 
-    // 1-Click Variable Insertion into last focused VI / ZH / EN textarea
+    // Language-aware 1-Click Conditional Variable Insertion (`[[ tại {locations}]]` vs `[[ {locations} 处]]` vs `[[ at {locations}]]`)
     this.mountEl.querySelectorAll('[data-insert-token]').forEach((btn) => {
       btn.onclick = () => {
         const token = btn.dataset.insertToken;
+        const varDef = SYSTEM_VARIABLES.find((v) => v.token === token);
         const ta = this.lastFocusedInput || this.mountEl.querySelector('.lib-lang-area');
         if (!ta) return;
-        const snippet = token === 'partCode' || token === 'toolSpec' || token === 'polarityText'
-          ? `({${token}})`
-          : `{${token}}`;
+
+        const langCode = ta.dataset.langCode || 'vi';
+        const snippet = varDef?.chipInsert?.[langCode] || `[[ {${token}}]]`;
         const start = ta.selectionStart ?? ta.value.length;
         const end = ta.selectionEnd ?? ta.value.length;
         ta.value = ta.value.slice(0, start) + snippet + ta.value.slice(end);
@@ -426,7 +469,7 @@ export class LibraryWindowController {
 
     this.mountEl.querySelector('#btnLibExport').onclick = () => {
       const payload = {
-        type: 'MOI_STUDIO_LIBRARY_V1',
+        type: 'MOI_STUDIO_LIBRARY_V2',
         exportedAt: new Date().toISOString(),
         labelOverrides: project.labelOverrides || {},
         polarityOverrides: project.polarityOverrides || {},
@@ -470,7 +513,7 @@ export class LibraryWindowController {
     const btnPop = this.mountEl.querySelector('#btnLibPopout');
     if (btnPop) {
       btnPop.onclick = () => {
-        window.open('library.html', 'MOIStudioLibraryWin', 'width=1320,height=840,noopener=no');
+        window.open('library.html', 'MOIStudioLibraryWin', 'width=1360,height=860,noopener=no');
         this.onClose?.();
       };
     }

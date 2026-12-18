@@ -5,6 +5,7 @@
 
 import assert from 'node:assert/strict';
 import {
+  BUILTIN_ACTION_LABELS,
   detectStationFamily,
   findActionLabelById,
   saveActionLabelUpdate,
@@ -317,6 +318,78 @@ test('FitShapeTextToBox keeps short text at 11pt and steps down dense trilingual
   const denseFit = solveTextBoxFit(longLines, 260, 64, 11, 7.5);
   assert.ok(denseFit.fontSizePt < 11 && denseFit.fontSizePt >= 7.5);
   assert.equal(denseFit.tightMargins, true);
+});
+
+// 10. Exhaustive 384-Sentence Trilingual Grammar, Brevity & Zero-Language-Leak Verification across ALL Process Labels
+test('Verify all 32 process-based labels across VI/ZH/EN and 4 parameter states (384 sentences) have zero grammar leaks', () => {
+  assert.ok(BUILTIN_ACTION_LABELS.length >= 30, 'Expected >= 30 universal process labels');
+  const viDiacriticRe = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
+  const danglingPrepRe = /\b(vào|tại|theo|into|at|onto|with|along)\s*[,.;]/i;
+  const danglingZhRe = /(?:^|[，。])(于|按|对准)\s*[，。]/;
+
+  const paramCases = [
+    {}, // Case A: Freshly dropped photo (0 params)
+    { locations: ['CN1'], qty: 1 }, // Case B: Single location (qty=1 must NOT print redundant "1")
+    { partName: 'Tụ hóa 470uF', qty: 1 }, // Case C: Vietnamese partName only
+    {
+      locations: ['EC1', 'EC2'],
+      partName: 'Pad tản nhiệt',
+      partCode: '97402-001',
+      qty: 2,
+      polarity: 'WHITE_STRIPE',
+      toolSpec: '2.0 kgf·cm'
+    } // Case D: Full parameters
+  ];
+
+  for (const lbl of BUILTIN_ACTION_LABELS) {
+    for (const pCase of paramCases) {
+      const st = createStation('A1', { family: lbl.family });
+      const proj = createProject({
+        meta: { langOrder: ['vi', 'zh', 'en'] },
+        stations: [st]
+      });
+      const { step } = addImageToStation(proj, st.stationId, {}, {
+        actionLabelId: lbl.id,
+        params: pCase
+      });
+      const comp = compileStepContent(step, proj);
+      assert.equal(comp.lines.length, 3, `Missing language output on ${lbl.id}`);
+
+      for (const ln of comp.lines) {
+        assert.ok(ln.text.length >= 6, `Sentence too short on ${lbl.id} (${ln.lang}): ${ln.text}`);
+        assert.ok(!ln.text.includes('()') && !ln.text.includes('（）'), `Empty parens on ${lbl.id}: ${ln.text}`);
+        assert.ok(!danglingPrepRe.test(ln.text), `Dangling preposition on ${lbl.id} (${ln.lang}): ${ln.text}`);
+        assert.ok(!/\b1\s+pcs\b/i.test(ln.text), `Redundant "1 pcs" on ${lbl.id}: ${ln.text}`);
+        if (ln.lang === 'zh' || ln.lang === 'en') {
+          assert.ok(!viDiacriticRe.test(ln.text), `Vietnamese leaked into ${ln.lang} on ${lbl.id}: ${ln.text}`);
+        }
+        if (ln.lang === 'zh') {
+          assert.ok(!danglingZhRe.test(ln.text), `Dangling ZH preposition on ${lbl.id}: ${ln.text}`);
+        }
+      }
+    }
+  }
+});
+
+// 11. Factory Reference P.1.1 / P.1.2 Period Fusion & Demo Project Language Purity
+test('Verify P.1.1 / P.1.2 period-separated fusion and 100% pure ZH/EN translations across Demo project', () => {
+  const viDiacriticRe = /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
+  const demo = buildDemoPthLineProject();
+  demo.meta.langOrder = ['vi', 'en', 'zh'];
+
+  // Step 1 of Station 1 has P.1.1 + P.1.2 + OK + NG
+  const st1Comp = compileStepContent(demo.stations[0].steps[0], demo);
+  assert.ok(st1Comp.instructionsByLang.vi.includes('(P.1.1). '));
+  assert.ok(st1Comp.instructionsByLang.en.includes('(P.1.1). '));
+  assert.ok(st1Comp.instructionsByLang.zh.includes('（P.1.1）。'));
+
+  for (const st of demo.stations) {
+    for (const stp of st.steps) {
+      const comp = compileStepContent(stp, demo);
+      assert.ok(!viDiacriticRe.test(comp.instructionsByLang.zh), `VI leaked into demo ZH: ${comp.instructionsByLang.zh}`);
+      assert.ok(!viDiacriticRe.test(comp.instructionsByLang.en), `VI leaked into demo EN: ${comp.instructionsByLang.en}`);
+    }
+  }
 });
 
 console.log(`\nALL ${passed} ISO B4 A1:S54 SUITES PASSED CLEANLY!`);

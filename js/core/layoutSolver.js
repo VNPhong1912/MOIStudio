@@ -15,6 +15,7 @@ import { compileStepContent } from './clauseCompiler.js';
 import { aggregateStationBomAndTools } from './bomAggregator.js';
 import { computeStationMetrics } from './lineBalance.js';
 import { isOkNgRole, getEffectiveSubDimensions } from './schema.js';
+import { resolveActiveLangOrder } from './labelRegistry.js';
 
 export const PAGE_PRESETS = {
   ISO_B4_LANDSCAPE: {
@@ -500,7 +501,9 @@ export function solveStationPages(station, project, maxStepsPerPage = 8) {
       });
     }
 
-    const stDescParts = [station.stationTitle?.zh, station.stationTitle?.vi].filter(Boolean);
+    const activeLangs = resolveActiveLangOrder(project?.meta);
+    const hdrLangs = activeLangs.length <= 2 ? activeLangs : ['zh', 'vi'];
+    const stDescParts = hdrLangs.map((lg) => station.stationTitle?.[lg]).filter(Boolean);
 
     return {
       pageNo,
