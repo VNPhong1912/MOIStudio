@@ -21,8 +21,8 @@ import {
 } from './imageBaker.js';
 
 const TOTAL_COLS = 19; // A..S (19 columns)
-const COL_WIDTH_CHARS = 9.8; // Uniform column width across A..S
-const COL_WIDTH_PT = 54.0; // Approx points per column for EMU anchor offset math
+const COL_WIDTH_CHARS = 10.4; // Uniform column width across A..S matching ISO B4 353:250 aspect ratio
+const COL_WIDTH_PT = 57.2; // Points per column for EMU anchor offset math (19 * 57.2 = 1086.8pt)
 const EMU_PER_PT = 12700;
 
 function escXml(str) {
@@ -323,7 +323,7 @@ function buildPictureAnchorXml(anc, rId, shapeId, name) {
       <xdr:pic>
         <xdr:nvPicPr>
           <xdr:cNvPr id="${shapeId}" name="${escXml(name)}"/>
-          <xdr:cNvPicPr><a:picLocks noChangeAspect="0"/></xdr:cNvPicPr>
+          <xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr>
         </xdr:nvPicPr>
         <xdr:blipFill>
           <a:blip r:embed="${rId}"/>
@@ -336,16 +336,23 @@ function buildPictureAnchorXml(anc, rId, shapeId, name) {
 }
 
 /**
- * Build genuine Excel DrawingML Floating TextBox (<xdr:sp> with txBox="1") in Times New Roman 11pt Black (#000000).
+ * Build genuine Excel DrawingML Floating TextBox (<xdr:sp> with txBox="1") in Times New Roman Black (#000000),
+ * dynamically applying VBA `FitShapeTextToBox` font step-down (`szPt` 11 -> min 7.5) and tight inner margins when dense.
  */
-function buildFloatingTextBoxAnchorXml(anc, lines, shapeId, name) {
+function buildFloatingTextBoxAnchorXml(anc, lines, shapeId, name, fontSizePt = 11, tightMargins = false) {
+  const szHundredths = Math.round(Math.max(7.5, Math.min(14, Number(fontSizePt) || 11)) * 100);
+  const lIns = tightMargins ? 33020 : 57150;
+  const rIns = tightMargins ? 33020 : 57150;
+  const tIns = tightMargins ? 20320 : 38100;
+  const bIns = tightMargins ? 20320 : 38100;
+
   const paragraphsXml = (lines && lines.length > 0 ? lines : [{ text: '' }])
     .map(
       (ln) => `
         <a:p>
           <a:pPr algn="l"/>
           <a:r>
-            <a:rPr lang="vi-VN" sz="1100" b="0">
+            <a:rPr lang="vi-VN" sz="${szHundredths}" b="0">
               <a:solidFill><a:srgbClr val="000000"/></a:solidFill>
               <a:latin typeface="Times New Roman"/>
               <a:ea typeface="Times New Roman"/>
@@ -378,7 +385,7 @@ function buildFloatingTextBoxAnchorXml(anc, lines, shapeId, name) {
           <a:ln w="9525"><a:solidFill><a:srgbClr val="475569"/></a:solidFill></a:ln>
         </xdr:spPr>
         <xdr:txBody>
-          <a:bodyPr vertOverflow="clip" horzOverflow="overflow" wrap="square" lIns="57150" tIns="38100" rIns="57150" bIns="38100" anchor="t"/>
+          <a:bodyPr vertOverflow="clip" horzOverflow="overflow" wrap="square" lIns="${lIns}" tIns="${tIns}" rIns="${rIns}" bIns="${bIns}" anchor="t"/>
           <a:lstStyle/>
           ${paragraphsXml}
         </xdr:txBody>
@@ -688,7 +695,7 @@ export async function exportProjectToXlsx(project) {
       // 3. Step Photo Shapes (<xdr:pic>) + Native Floating TextBoxes (<xdr:sp txBox="1">)
       for (const cluster of page.clusters) {
         for (const pItem of cluster.photoRects) {
-          const pngBytes = await bakeSingleSubMediaPngBytes(pItem.sub, 580, 400);
+          const pngBytes = await bakeSingleSubMediaPngBytes(pItem.sub);
           const imgName = `image${mediaCounter++}.png`;
           const rId = `rId${relIdx++}`;
           zipEntries.push({ path: `xl/media/${imgName}`, content: pngBytes });
@@ -699,7 +706,7 @@ export async function exportProjectToXlsx(project) {
           drawAnchors.push(buildPictureAnchorXml(anc, rId, shapeId++, `Photo_${pItem.sub.pxyCode}`));
         }
 
-        // Genuine Floating TextBox directly beneath this Step's photos
+        // Genuine Floating TextBox directly beneath this Step's photos (with FitShapeTextToBox font & margin fit)
         const tbAnc = workspaceRectToTwoCellAnchor(
           cluster.textBoxRect,
           page.workspaceStartRow,
@@ -710,14 +717,16 @@ export async function exportProjectToXlsx(project) {
             tbAnc,
             cluster.compiled.lines,
             shapeId++,
-            `TextBox_Step_${cluster.step.stepNo}`
+            `TextBox_Step_${cluster.step.stepNo}`,
+            cluster.fontSizePt || 11,
+            Boolean(cluster.tightMargins)
           )
         );
       }
 
-      // 4. Right-hand OK / NG Comparison Photo Shapes (no TextBox)
+      // 4. Right-hand OK / NG Comparison Photo Shapes (aspect-locked, no TextBox)
       for (const refItem of page.okNgRects) {
-        const pngBytes = await bakeSingleSubMediaPngBytes(refItem.sub, 560, 380);
+        const pngBytes = await bakeSingleSubMediaPngBytes(refItem.sub);
         const imgName = `image${mediaCounter++}.png`;
         const rId = `rId${relIdx++}`;
         zipEntries.push({ path: `xl/media/${imgName}`, content: pngBytes });

@@ -416,6 +416,11 @@ body {
   transition: all 160ms var(--ease-spring);
 }
 
+.util-icon-btn:disabled {
+  opacity: 0.34;
+  pointer-events: none;
+}
+
 .util-icon-btn:hover,
 .util-icon-btn.active {
   background: var(--bg-hover);
@@ -939,14 +944,28 @@ body {
 /* ================= ALL-ICON TOOL BAR & 2-SUGGESTED LABELS ================= */
 .icon-tool-bar {
   display: grid;
-  grid-template-columns: repeat(6, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   gap: 4px;
 }
 
 .ctx-icon-bar {
   display: grid;
-  grid-template-columns: repeat(7, 1fr);
-  gap: 4px;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 3.5px;
+}
+
+.crop-reset-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: var(--cyan-soft);
+  border: 1px solid var(--cyan);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-main);
 }
 
 .tool-icon-tile {
@@ -1274,9 +1293,9 @@ body {
   color: #000000;
   font-family: "Times New Roman", Times, serif;
   font-size: 14.6px;
-  line-height: 1.34;
+  line-height: 1.32;
   padding: 5px 8px;
-  overflow-y: auto;
+  overflow: hidden;
   cursor: pointer;
 }
 .moi-floating-textbox.selected {
@@ -1826,7 +1845,7 @@ body {
 .photo-context-menu {
   position: fixed;
   z-index: 110;
-  width: 306px;
+  width: 322px;
   padding: 8px;
   border-radius: 14px;
   background: var(--glass-menu-bg);

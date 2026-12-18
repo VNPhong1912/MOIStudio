@@ -145,9 +145,11 @@ export function compileSubMediaClause(sub, lang = 'vi', libOrProject = null) {
   const polObj = polMap[eff.polarityId] || polMap.NONE;
   const polarityText = polObj.text?.[lang] || '';
 
+  // Never emit BOM Part Code (partCode) inside operation Floating TextBox instructions;
+  // partCode is exclusively aggregated into the bottom BOM PN table.
   const vars = {
     locations: eff.locations,
-    partCode: eff.partCode,
+    partCode: '',
     partName: eff.partName,
     qty: eff.qty,
     polarityText,

@@ -1,14 +1,20 @@
 /**
  * imageBaker.js
- * Precision technical image renderer matching `Mẫu MOI mới`:
+ * Precision technical image renderer matching `Mẫu MOI mới` & VBA `LockAspectRatio`:
+ * - Zero black letterbox bars: renders post-rotation / post-crop image edge-to-edge on aspect-locked frames
  * - Flush corner rectangular badges in Times New Roman Bold:
- *   * Top-Left: "STEP X" in warm orange-amber (#ED7D31), black bold text
+ *   * Top-Left: "STEP X" in warm orange-amber (#F4A261), black bold text
  *   * Top-Right: "P.X.Y" in bright cyan (#00B0F0), "OK" in green (#00B050), "NG" in red (#FF0000), black bold text
- * - Callout graphics matching factory reference:
+ * - Callout graphics matching factory reference + hit-testable geometry for pointer editing:
  *   * REGION_BOX: Bright cyan highlight frame (#00B0F0) + sleek orange leader arrow (#ED7D31) + optional location tag
- *   * SEQ_PIN: Golden-yellow circle/oval (#FFC000) with black bold Times New Roman number (1, 2, 3...)
+ *   * SEQ_PIN: Golden-yellow oval (#FFC000) with black bold Times New Roman number (1, 2, 3...)
+ *   * LOUPE: Optical zoom inset (1x..3x) with independently draggable target circle & inset box
  * - High-DPI Header Banner Bakers for Company Logo + ESD/RoHS (A1:D2) and PPE Safety Icons (O1:S2).
  */
+
+import { ensureSubTransform, getEffectiveSubDimensions } from '../core/schema.js';
+
+const _transformCache = new WeakMap();
 
 export function loadImageElement(src) {
   return new Promise((resolve) => {
@@ -22,6 +28,204 @@ export function loadImageElement(src) {
     img.onerror = () => resolve(null);
     img.src = src;
   });
+}
+
+/**
+ * Resolve cached offscreen canvas (or raw `img` when 0° & uncropped) applying `sub.transform`
+ * (`rotateDeg` 0/90/180/270 CW followed by non-destructive `crop` {x, y, w, h}).
+ */
+export function resolveTransformedSource(img, sub, ignoreCrop = false) {
+  if (!img) return null;
+  const rawW = img.naturalWidth || img.width || 0;
+  const rawH = img.naturalHeight || img.height || 0;
+  if (rawW <= 0 || rawH <= 0) return img;
+
+  const tf = ensureSubTransform(sub || { transform: { rotateDeg: 0, crop: null } });
+  const rot = tf.rotateDeg;
+  const crop = !ignoreCrop ? tf.crop : null;
+
+  if (rot === 0 && !crop) return img;
+
+  let perImgMap = _transformCache.get(img);
+  if (!perImgMap) {
+    perImgMap = new Map();
+    _transformCache.set(img, perImgMap);
+  }
+
+  const cacheKey = `${rot}|${crop ? `${crop.x},${crop.y},${crop.w},${crop.h}` : 'full'}`;
+  if (perImgMap.has(cacheKey)) {
+    return perImgMap.get(cacheKey);
+  }
+
+  // 1. Build rotated frame if needed
+  let rotSource = img;
+  let rotW = rawW;
+  let rotH = rawH;
+
+  if (rot !== 0) {
+    const rotKey = `${rot}|full`;
+    if (perImgMap.has(rotKey)) {
+      rotSource = perImgMap.get(rotKey);
+      rotW = rotSource.width || rawW;
+      rotH = rotSource.height || rawH;
+    } else {
+      rotW = rot === 90 || rot === 270 ? rawH : rawW;
+      rotH = rot === 90 || rot === 270 ? rawW : rawH;
+      const rCvs = document.createElement('canvas');
+      rCvs.width = rotW;
+      rCvs.height = rotH;
+      const rCtx = rCvs.getContext('2d');
+      rCtx.save();
+      if (rot === 90) {
+        rCtx.translate(rotW, 0);
+        rCtx.rotate(Math.PI / 2);
+      } else if (rot === 180) {
+        rCtx.translate(rotW, rotH);
+        rCtx.rotate(Math.PI);
+      } else if (rot === 270) {
+        rCtx.translate(0, rotH);
+        rCtx.rotate(-Math.PI / 2);
+      }
+      rCtx.drawImage(img, 0, 0, rawW, rawH);
+      rCtx.restore();
+      perImgMap.set(rotKey, rCvs);
+      rotSource = rCvs;
+    }
+  }
+
+  if (!crop) {
+    return rotSource;
+  }
+
+  // 2. Extract non-destructive crop region from rotated frame
+  const sx = Math.max(0, Math.round(crop.x * rotW));
+  const sy = Math.max(0, Math.round(crop.y * rotH));
+  const sw = Math.max(16, Math.min(rotW - sx, Math.round(crop.w * rotW)));
+  const sh = Math.max(16, Math.min(rotH - sy, Math.round(crop.h * rotH)));
+
+  const cCvs = document.createElement('canvas');
+  cCvs.width = sw;
+  cCvs.height = sh;
+  const cCtx = cCvs.getContext('2d');
+  cCtx.drawImage(rotSource, sx, sy, sw, sh, 0, 0, sw, sh);
+
+  if (perImgMap.size > 16) perImgMap.clear();
+  perImgMap.set(cacheKey, cCvs);
+  return cCvs;
+}
+
+/**
+ * Compute exact draw rectangle inside `rect = { x, y, w, h }`.
+ * When `rect` is aspect-locked to the image (within 4% rounding tolerance), draws 100% edge-to-edge!
+ */
+export function computeSubMediaDrawRect(rect, srcW, srcH, forceContain = false) {
+  const { x: rx, y: ry, w: rw, h: rh } = rect;
+  if (!srcW || !srcH || rw <= 0 || rh <= 0) {
+    return { drawX: rx, drawY: ry, drawW: rw, drawH: rh };
+  }
+  const imgAspect = srcW / srcH;
+  const boxAspect = rw / rh;
+  if (!forceContain && Math.abs(imgAspect - boxAspect) / Math.max(0.01, boxAspect) <= 0.045) {
+    return { drawX: rx, drawY: ry, drawW: rw, drawH: rh };
+  }
+  let drawW = rw;
+  let drawH = rh;
+  let drawX = rx;
+  let drawY = ry;
+  if (imgAspect > boxAspect) {
+    drawW = rw;
+    drawH = rw / imgAspect;
+    drawY = ry + (rh - drawH) / 2;
+  } else {
+    drawH = rh;
+    drawW = rh * imgAspect;
+    drawX = rx + (rw - drawW) / 2;
+  }
+  return { drawX, drawY, drawW, drawH };
+}
+
+export function computeLoupeGeometry(ann, drawRect, outerRect) {
+  const { drawX, drawY, drawW, drawH } = drawRect;
+  const { x: rx, y: ry, w: rw, h: rh } = outerRect;
+  const cx = drawX + (ann.xPct ?? 0.5) * drawW;
+  const cy = drawY + (ann.yPct ?? 0.5) * drawH;
+  const lvl = Math.max(1, Math.min(3, Number(ann.sizeLevel) || 1));
+  const sizeScale = lvl === 3 ? 0.46 : lvl === 2 ? 0.36 : 0.28;
+  const defaultRPct = lvl === 3 ? 0.054 : lvl === 2 ? 0.068 : 0.085;
+  const rSrcPct = ann.rPct ?? defaultRPct;
+  const rPx = Math.max(10, rSrcPct * Math.min(drawW, drawH));
+  const loupeSize = Math.min(drawW, drawH) * sizeScale;
+
+  let lx;
+  let ly;
+  if (ann.boxXPct != null && ann.boxYPct != null) {
+    lx = drawX + ann.boxXPct * drawW - loupeSize / 2;
+    ly = drawY + ann.boxYPct * drawH - loupeSize / 2;
+  } else {
+    lx = (ann.xPct ?? 0.5) > 0.5 ? rx + 8 : rx + rw - loupeSize - 8;
+    ly = ry + rh - loupeSize - 8;
+  }
+  lx = Math.max(rx + 4, Math.min(rx + rw - loupeSize - 4, lx));
+  ly = Math.max(ry + 4, Math.min(ry + rh - loupeSize - 4, ly));
+
+  return { cx, cy, rSrcPct, rPx, loupeSize, lx, ly };
+}
+
+/**
+ * Compute pixel-space hit-test descriptors for all annotations on `sub` inside `rect`
+ * so `SELECT` pointer mode can click, drag, resize corners, or drag the Loupe inset box cleanly.
+ */
+export function getAnnotationHitRegions(sub, rect, rawImg = null) {
+  const dim = getEffectiveSubDimensions(sub);
+  const src = rawImg ? resolveTransformedSource(rawImg, sub, false) : null;
+  const srcW = src ? src.naturalWidth || src.width || dim.effW : dim.effW;
+  const srcH = src ? src.naturalHeight || src.height || dim.effH : dim.effH;
+  const drawRect = computeSubMediaDrawRect(rect, srcW, srcH, false);
+  const { drawX, drawY, drawW, drawH } = drawRect;
+
+  const regions = [];
+  const anns = sub?.annotations || [];
+
+  anns.forEach((ann, idx) => {
+    if (ann.type === 'REGION_BOX') {
+      const bx = drawX + (ann.xPct ?? 0.2) * drawW;
+      const by = drawY + (ann.yPct ?? 0.2) * drawH;
+      const bw = Math.max(14, (ann.wPct ?? 0.15) * drawW);
+      const bh = Math.max(14, (ann.hPct ?? 0.15) * drawH);
+      regions.push({
+        idx,
+        type: 'REGION_BOX',
+        ann,
+        box: { x: bx, y: by, w: bw, h: bh },
+        handles: {
+          NW: { x: bx, y: by },
+          NE: { x: bx + bw, y: by },
+          SW: { x: bx, y: by + bh },
+          SE: { x: bx + bw, y: by + bh }
+        }
+      });
+    } else if (ann.type === 'SEQ_PIN') {
+      const px = drawX + (ann.xPct ?? 0.5) * drawW;
+      const py = drawY + (ann.yPct ?? 0.5) * drawH;
+      regions.push({
+        idx,
+        type: 'SEQ_PIN',
+        ann,
+        center: { x: px, y: py, rx: 17, ry: 14.5 }
+      });
+    } else if (ann.type === 'LOUPE') {
+      const lg = computeLoupeGeometry(ann, drawRect, rect);
+      regions.push({
+        idx,
+        type: 'LOUPE',
+        ann,
+        targetCircle: { x: lg.cx, y: lg.cy, r: Math.max(14, lg.rPx + 4) },
+        insetBox: { x: lg.lx, y: lg.ly, w: lg.loupeSize, h: lg.loupeSize }
+      });
+    }
+  });
+
+  return { drawRect, regions };
 }
 
 function drawArrowLine(ctx, fromX, fromY, toX, toY, color = '#ed7d31', lineWidth = 2.4) {
@@ -61,40 +265,42 @@ function drawCornerTag(ctx, text, x, y, w, h, bgColor) {
   ctx.restore();
 }
 
+function drawHandleSquare(ctx, cx, cy, size = 8) {
+  const half = size / 2;
+  ctx.fillStyle = '#ffffff';
+  ctx.strokeStyle = '#f97316';
+  ctx.lineWidth = 2;
+  ctx.fillRect(cx - half, cy - half, size, size);
+  ctx.strokeRect(cx - half, cy - half, size, size);
+}
+
 /**
  * Render a single SubMedia photo + its %UV annotations + flush Top-Left ("STEP X") and Top-Right ("P.X.Y" / "OK" / "NG") badges.
+ * `editorOpts` is used ONLY by interactive live preview (`{ selectedAnnotIdx, ignoreCrop, hideAnnotations }`).
  */
-export function renderSubMediaIntoRect(ctx, img, sub, rect, showBadges = true) {
+export function renderSubMediaIntoRect(ctx, img, sub, rect, showBadges = true, editorOpts = null) {
   const { x: rx, y: ry, w: rw, h: rh } = rect;
+  const ignoreCrop = Boolean(editorOpts?.ignoreCrop);
+  const hideAnnotations = Boolean(editorOpts?.hideAnnotations);
+  const selectedAnnotIdx = editorOpts?.selectedAnnotIdx ?? -1;
 
   ctx.save();
   ctx.beginPath();
   ctx.rect(rx, ry, rw, rh);
-  ctx.fillStyle = '#0f172a';
+  ctx.fillStyle = '#ffffff';
   ctx.fill();
   ctx.clip();
 
-  // Fill/cover or contain cleanly so %UV coordinates remain exact
-  let drawX = rx;
-  let drawY = ry;
-  let drawW = rw;
-  let drawH = rh;
+  const src = resolveTransformedSource(img, sub, ignoreCrop);
+  const srcW = src ? src.naturalWidth || src.width || 0 : 0;
+  const srcH = src ? src.naturalHeight || src.height || 0 : 0;
+  const drawRect = computeSubMediaDrawRect(rect, srcW, srcH, ignoreCrop);
+  const { drawX, drawY, drawW, drawH } = drawRect;
 
-  if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
-    const imgAspect = img.naturalWidth / img.naturalHeight;
-    const boxAspect = rw / rh;
-    if (imgAspect > boxAspect) {
-      drawW = rw;
-      drawH = rw / imgAspect;
-      drawY = ry + (rh - drawH) / 2;
-    } else {
-      drawH = rh;
-      drawW = rh * imgAspect;
-      drawX = rx + (rw - drawW) / 2;
-    }
-    ctx.drawImage(img, drawX, drawY, drawW, drawH);
+  if (src && srcW > 0 && srcH > 0) {
+    ctx.drawImage(src, drawX, drawY, drawW, drawH);
   } else {
-    ctx.fillStyle = '#e2e8f0';
+    ctx.fillStyle = '#f1f5f9';
     ctx.fillRect(rx, ry, rw, rh);
     ctx.fillStyle = '#475569';
     ctx.font = '13px "Times New Roman", serif';
@@ -102,50 +308,59 @@ export function renderSubMediaIntoRect(ctx, img, sub, rect, showBadges = true) {
     ctx.fillText('Chưa cấp ảnh', rx + rw / 2, ry + rh / 2);
   }
 
-  const anns = sub.annotations || [];
+  const anns = hideAnnotations ? [] : sub.annotations || [];
 
-  // 1. Loupe Zoom Insets (Supports 3 progressive size/magnification levels: 1, 2, 3)
-  for (const ann of anns.filter((a) => a.type === 'LOUPE')) {
-    if (!img) continue;
-    const cx = drawX + (ann.xPct ?? 0.5) * drawW;
-    const cy = drawY + (ann.yPct ?? 0.5) * drawH;
-    const lvl = Math.max(1, Math.min(3, Number(ann.sizeLevel) || 1));
-    const sizeScale = lvl === 3 ? 0.47 : lvl === 2 ? 0.37 : 0.28;
-    const defaultRPct = lvl === 3 ? 0.054 : lvl === 2 ? 0.068 : 0.085;
-    const rSrcPct = ann.rPct ?? defaultRPct;
-    const loupeSize = Math.min(drawW, drawH) * sizeScale;
-    const lx = (ann.xPct ?? 0.5) > 0.5 ? rx + 8 : rx + rw - loupeSize - 8;
-    const ly = ry + rh - loupeSize - 8;
+  // 1. Loupe Zoom Insets (Supports 3 progressive size/magnification levels: 1, 2, 3 & draggable inset position)
+  anns.forEach((ann, idx) => {
+    if (ann.type !== 'LOUPE' || !src || srcW <= 0 || srcH <= 0) return;
+    const lg = computeLoupeGeometry(ann, drawRect, rect);
 
     ctx.strokeStyle = '#00b0f0';
     ctx.lineWidth = 2.5;
     ctx.beginPath();
-    ctx.arc(cx, cy, rSrcPct * Math.min(drawW, drawH), 0, Math.PI * 2);
+    ctx.arc(lg.cx, lg.cy, lg.rPx, 0, Math.PI * 2);
     ctx.stroke();
 
-    drawArrowLine(ctx, lx + loupeSize / 2, ly + loupeSize / 2, cx, cy, '#ed7d31', 2);
+    drawArrowLine(ctx, lg.lx + lg.loupeSize / 2, lg.ly + lg.loupeSize / 2, lg.cx, lg.cy, '#ed7d31', 2);
 
     ctx.save();
     ctx.beginPath();
-    ctx.rect(lx, ly, loupeSize, loupeSize);
-    ctx.fillStyle = '#000';
+    ctx.rect(lg.lx, lg.ly, lg.loupeSize, lg.loupeSize);
+    ctx.fillStyle = '#ffffff';
     ctx.fill();
     ctx.clip();
-    const sx = Math.max(0, ((ann.xPct ?? 0.5) - rSrcPct) * img.naturalWidth);
-    const sy = Math.max(0, ((ann.yPct ?? 0.5) - rSrcPct) * img.naturalHeight);
-    const sw = Math.min(img.naturalWidth - sx, rSrcPct * 2 * img.naturalWidth);
-    const sh = Math.min(img.naturalHeight - sy, rSrcPct * 2 * img.naturalHeight);
+    const sx = Math.max(0, ((ann.xPct ?? 0.5) - lg.rSrcPct) * srcW);
+    const sy = Math.max(0, ((ann.yPct ?? 0.5) - lg.rSrcPct) * srcH);
+    const sw = Math.min(srcW - sx, lg.rSrcPct * 2 * srcW);
+    const sh = Math.min(srcH - sy, lg.rSrcPct * 2 * srcH);
     if (sw > 2 && sh > 2) {
-      ctx.drawImage(img, sx, sy, sw, sh, lx, ly, loupeSize, loupeSize);
+      ctx.drawImage(src, sx, sy, sw, sh, lg.lx, lg.ly, lg.loupeSize, lg.loupeSize);
     }
     ctx.restore();
     ctx.strokeStyle = '#00b0f0';
     ctx.lineWidth = 2.5;
-    ctx.strokeRect(lx, ly, loupeSize, loupeSize);
-  }
+    ctx.strokeRect(lg.lx, lg.ly, lg.loupeSize, lg.loupeSize);
+
+    if (idx === selectedAnnotIdx) {
+      ctx.save();
+      ctx.setLineDash([4, 3]);
+      ctx.strokeStyle = '#f97316';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(lg.cx, lg.cy, lg.rPx + 4, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeRect(lg.lx - 2, lg.ly - 2, lg.loupeSize + 4, lg.loupeSize + 4);
+      ctx.restore();
+      drawHandleSquare(ctx, lg.lx, lg.ly);
+      drawHandleSquare(ctx, lg.lx + lg.loupeSize, lg.ly);
+      drawHandleSquare(ctx, lg.lx, lg.ly + lg.loupeSize);
+      drawHandleSquare(ctx, lg.lx + lg.loupeSize, lg.ly + lg.loupeSize);
+    }
+  });
 
   // 2. Region Boxes (Cyan #00B0F0 solid or dashed frame + Orange #ED7D31 pointer arrow + optional Location tag)
-  for (const ann of anns.filter((a) => a.type === 'REGION_BOX')) {
+  anns.forEach((ann, idx) => {
+    if (ann.type !== 'REGION_BOX') return;
     const bx = drawX + (ann.xPct ?? 0.2) * drawW;
     const by = drawY + (ann.yPct ?? 0.2) * drawH;
     const bw = Math.max(14, (ann.wPct ?? 0.15) * drawW);
@@ -160,7 +375,6 @@ export function renderSubMediaIntoRect(ctx, img, sub, rect, showBadges = true) {
     ctx.strokeRect(bx, by, bw, bh);
     ctx.restore();
 
-    // Sleek orange pointer arrow approaching from bottom-left (or bottom-right if near left edge)
     const arrowStartX = bx > rx + 48 ? bx - 36 : bx + bw + 36;
     const arrowStartY = Math.min(ry + rh - 8, by + bh + 26);
     const arrowEndX = bx > rx + 48 ? bx - 2 : bx + bw + 2;
@@ -183,14 +397,28 @@ export function renderSubMediaIntoRect(ctx, img, sub, rect, showBadges = true) {
       ctx.textBaseline = 'middle';
       ctx.fillText(ann.label, tagX + tw / 2, tagY + th / 2 + 0.5);
     }
-  }
 
-  // 3. Sequence Pins (Golden-yellow ovals #FFC000 with Black Bold numerals 1, 2, 3... matching P.1.2!)
-  const seqPins = anns
-    .filter((a) => a.type === 'SEQ_PIN')
-    .sort((a, b) => (a.num || 0) - (b.num || 0));
+    if (idx === selectedAnnotIdx) {
+      ctx.save();
+      ctx.setLineDash([4, 3]);
+      ctx.strokeStyle = '#f97316';
+      ctx.lineWidth = 1.8;
+      ctx.strokeRect(bx - 2, by - 2, bw + 4, bh + 4);
+      ctx.restore();
+      drawHandleSquare(ctx, bx, by);
+      drawHandleSquare(ctx, bx + bw, by);
+      drawHandleSquare(ctx, bx, by + bh);
+      drawHandleSquare(ctx, bx + bw, by + bh);
+    }
+  });
 
-  for (const p of seqPins) {
+  // 3. Sequence Pins (Golden-yellow ovals #FFC000 with Black Bold numerals 1, 2, 3...)
+  const seqPinEntries = anns
+    .map((a, idx) => ({ a, idx }))
+    .filter((e) => e.a.type === 'SEQ_PIN')
+    .sort((x, y) => (x.a.num || 0) - (y.a.num || 0));
+
+  for (const { a: p, idx } of seqPinEntries) {
     const px = drawX + p.xPct * drawW;
     const py = drawY + p.yPct * drawH;
     ctx.beginPath();
@@ -206,6 +434,17 @@ export function renderSubMediaIntoRect(ctx, img, sub, rect, showBadges = true) {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(String(p.num || 1), px, py + 0.5);
+
+    if (idx === selectedAnnotIdx) {
+      ctx.save();
+      ctx.setLineDash([3.5, 2.5]);
+      ctx.strokeStyle = '#f97316';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.ellipse(px, py, 18.5, 15.5, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
   }
 
   // 4. Extra inline OK/NG stamps if placed inside photo
@@ -240,24 +479,47 @@ export function renderSubMediaIntoRect(ctx, img, sub, rect, showBadges = true) {
 
   ctx.restore();
 
-  // Sharp outer engineering border
+  // Sharp outer engineering border hugging the real image edges
   ctx.strokeStyle = '#1e293b';
   ctx.lineWidth = 1.2;
   ctx.strokeRect(rx, ry, rw, rh);
 }
 
 /**
- * Bake a single SubMedia image (with its corner STEP X / P.X.Y / OK / NG tags & callouts) into PNG bytes.
+ * Compute optimal high-DPI export pixel dimensions strictly matching `sub`'s post-crop/post-rotation aspect ratio.
  */
-export async function bakeSingleSubMediaPngBytes(sub, widthPx = 560, heightPx = 380) {
+export function computeAspectMatchedBakeDimensions(sub, targetHeightPx = 440) {
+  const dim = getEffectiveSubDimensions(sub);
+  const asp = Math.max(0.45, Math.min(3.0, dim.aspect || 4 / 3));
+  let h = targetHeightPx;
+  let w = Math.round(h * asp);
+  if (w > 920) {
+    w = 920;
+    h = Math.max(180, Math.round(w / asp));
+  } else if (w < 240) {
+    w = 240;
+    h = Math.min(760, Math.round(w / asp));
+  }
+  return { widthPx: w, heightPx: h };
+}
+
+/**
+ * Bake a single SubMedia image (with its corner STEP X / P.X.Y / OK / NG tags & callouts) into PNG bytes
+ * strictly locked to the photo's real aspect ratio (zero black bars!).
+ */
+export async function bakeSingleSubMediaPngBytes(sub, widthPx = null, heightPx = null) {
+  const autoDim = computeAspectMatchedBakeDimensions(sub, 440);
+  const finalW = widthPx || autoDim.widthPx;
+  const finalH = heightPx || autoDim.heightPx;
+
   const canvas = document.createElement('canvas');
-  canvas.width = widthPx;
-  canvas.height = heightPx;
+  canvas.width = finalW;
+  canvas.height = finalH;
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, widthPx, heightPx);
+  ctx.fillRect(0, 0, finalW, finalH);
   const img = await loadImageElement(sub.imageDataUrl);
-  renderSubMediaIntoRect(ctx, img, sub, { x: 0, y: 0, w: widthPx, h: heightPx }, true);
+  renderSubMediaIntoRect(ctx, img, sub, { x: 0, y: 0, w: finalW, h: finalH }, true, null);
   const blob = await new Promise((res) => canvas.toBlob(res, 'image/png'));
   return new Uint8Array(await blob.arrayBuffer());
 }
@@ -273,7 +535,6 @@ export async function drawHeaderLeftBrandAndCompliance(canvas, meta = {}) {
 
   let curX = 10;
 
-  // 1. Custom uploaded logo OR crisp company wordmark
   if (meta.brandLogoDataUrl) {
     const logoImg = await loadImageElement(meta.brandLogoDataUrl);
     if (logoImg && logoImg.naturalWidth > 0) {
@@ -294,7 +555,6 @@ export async function drawHeaderLeftBrandAndCompliance(canvas, meta = {}) {
     curX += ctx.measureText(meta.brandText).width + 16;
   }
 
-  // 2. ESD Reaching-Hand Yellow Warning Triangle
   if (meta.complianceIcons?.esd !== false) {
     const triSize = 32;
     const cy = h / 2;
@@ -310,7 +570,6 @@ export async function drawHeaderLeftBrandAndCompliance(canvas, meta = {}) {
     ctx.strokeStyle = '#111827';
     ctx.stroke();
 
-    // Slash + ESD symbol inside triangle
     ctx.strokeStyle = '#111827';
     ctx.lineWidth = 2;
     ctx.beginPath();
@@ -325,7 +584,6 @@ export async function drawHeaderLeftBrandAndCompliance(canvas, meta = {}) {
     curX += triSize + 14;
   }
 
-  // 3. RoHS Green Oval Leaf Emblem
   if (meta.complianceIcons?.rohs !== false) {
     const cy = h / 2;
     ctx.save();
@@ -369,13 +627,11 @@ export function drawHeaderRightPpeIcons(canvas, meta = {}) {
     ctx.fillStyle = '#111827';
     ctx.lineWidth = 2;
 
-    // Outer circular safety ring
     ctx.beginPath();
     ctx.arc(cx, cy, 17, 0, Math.PI * 2);
     ctx.stroke();
 
     if (kind === 'MASK') {
-      // Face + respirator mask pictogram
       ctx.beginPath();
       ctx.arc(cx, cy - 4, 5, 0, Math.PI * 2);
       ctx.stroke();
@@ -385,7 +641,6 @@ export function drawHeaderRightPpeIcons(canvas, meta = {}) {
       ctx.lineTo(cx + 11, cy + 2);
       ctx.stroke();
     } else if (kind === 'GOGGLES') {
-      // Safety glasses
       ctx.strokeRect(cx - 10, cy - 4, 8, 7);
       ctx.strokeRect(cx + 2, cy - 4, 8, 7);
       ctx.beginPath();
@@ -393,7 +648,6 @@ export function drawHeaderRightPpeIcons(canvas, meta = {}) {
       ctx.lineTo(cx + 2, cy - 1);
       ctx.stroke();
     } else if (kind === 'WRIST') {
-      // ESD grounded wrist strap + coil cord
       ctx.strokeRect(cx - 9, cy - 7, 13, 7);
       ctx.beginPath();
       ctx.moveTo(cx - 3, cy);
@@ -402,7 +656,6 @@ export function drawHeaderRightPpeIcons(canvas, meta = {}) {
       ctx.lineTo(cx + 3, cy + 11);
       ctx.stroke();
     } else if (kind === 'GLOVES') {
-      // Protective work glove silhouette
       ctx.beginPath();
       ctx.roundRect(cx - 6, cy - 2, 12, 11, 3);
       ctx.stroke();

@@ -36,8 +36,22 @@
         </button>
       </div>
 
-      <!-- Top-Right: Ultra-Clean Icon Utilities (Library, Day/Night, Settings, Export .XLSX) -->
+      <!-- Top-Right: Ultra-Clean Icon Utilities (Undo/Redo, Library, Day/Night, Settings, Export .XLSX) -->
       <div class="top-right-utilities glass-surface">
+        <button id="btnGlobalUndo" class="util-icon-btn" type="button" data-tip="Hoàn tác (Ctrl+Z)" disabled>
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 7v6h6"></path>
+            <path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"></path>
+          </svg>
+        </button>
+
+        <button id="btnGlobalRedo" class="util-icon-btn" type="button" data-tip="Làm lại (Ctrl+Y)" disabled>
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 7v6h-6"></path>
+            <path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3L21 13"></path>
+          </svg>
+        </button>
+
         <button id="btnOpenLibrary" class="util-icon-btn" type="button" data-tip="Thư viện (VI · ZH · EN)">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
             <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
@@ -260,8 +274,12 @@
                 </div>
               </div>
 
-              <!-- 1. ALL-ICON TOOL STRIP (Select · Box Solid/Dashed · Number · Loupe 1x/2x/3x · OK · NG) -->
+              <!-- 1. ALL-ICON TOOL STRIP (Select · Box Solid/Dashed · Number · Loupe 1x/2x/3x · Crop · Rotate R · OK · NG) -->
               <div id="rightToolIconBar" class="icon-tool-bar"></div>
+              <div id="rightCropResetRow" class="crop-reset-banner" hidden>
+                <span>Đã cắt khung ảnh</span>
+                <button id="btnResetPhotoCrop" class="micro-link-btn" type="button" title="Khôi phục khung ảnh gốc">↺ Ảnh gốc</button>
+              </div>
 
               <!-- 2. LABEL PICKER: ONLY 2 SUGGESTED LABELS (1 ROW) + PRO FROSTED DROPDOWN BELOW -->
               <div class="insp-group">

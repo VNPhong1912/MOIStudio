@@ -1,18 +1,20 @@
 /**
  * layoutSolver.js
  * Deterministic Spatial Layout Solver for ISO B4 Landscape (250 x 353 mm -> 353mm wide x 250mm high)
- * matching `Mẫu MOI mới` (A1:S54 + Row 55 Sign-off):
- * - Separates main action photos (STEP X, P.X.1, P.X.2...) from OK / NG comparison photos
- * - Packs Step clusters with proportional column weighting (2-photo step gets 2x width of 1-photo step)
- * - Packages each Step's trilingual instructions into a dedicated Floating TextBox directly beneath its photos
- * - Stacks OK (top, green corner) and NG (bottom, red corner) in a right-hand comparison column without a TextBox
- * - Dynamically hides Tools/BOM tables when empty so photos receive 100% of A7:S54.
+ * aligned with VBA `SOPLayoutTool_v2.bas` (`AssignTightRowPositions`, `PlaceSingleCluster`, `FitShapeTextToBox`):
+ * - Locks every photo frame (both Main Step photos & right-hand OK/NG comparison photos) strictly to the
+ *   image's true post-rotation/post-crop aspect ratio -> ZERO black letterbox bars on Web or in exported .xlsx!
+ * - Allocates column & sub-photo widths proportionally to each photo's true aspect ratio
+ * - Measures real wrapped line count for Times New Roman 11pt (CJK vs Latin widths), dynamically budgets
+ *   TextBox height while preserving Image-First priority (>=58% single-row / >=62% multi-row), and smoothly
+ *   steps down font size (11pt -> 10.5pt -> ... -> min 7.5pt) + tight margins when text is dense
+ * - Density-aware automatic page splitting when BOM/Tools rows or multi-photo steps would overcrowd a page.
  */
 
 import { compileStepContent } from './clauseCompiler.js';
 import { aggregateStationBomAndTools } from './bomAggregator.js';
 import { computeStationMetrics } from './lineBalance.js';
-import { isOkNgRole } from './schema.js';
+import { isOkNgRole, getEffectiveSubDimensions } from './schema.js';
 
 export const PAGE_PRESETS = {
   ISO_B4_LANDSCAPE: {
@@ -31,101 +33,353 @@ export const PAGE_PRESETS = {
   }
 };
 
+// Physical Excel B4 Workspace Reference (19 cols A..S * 57.2pt = 1086.8pt wide; 13.5pt per workspace row)
+export const EXCEL_WS_WIDTH_PT = 19 * 57.2;
+export const EXCEL_WS_ROW_HT_PT = 13.5;
+
+const CJK_CHAR_RE = /[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/;
+const UPPER_LATIN_RE = /[A-Z]/;
+const NARROW_CHAR_RE = /[.,;:!|iIl1()[\]\s'-]/;
+
+function clampAspect(aspect) {
+  if (!Number.isFinite(aspect) || aspect <= 0) return 4 / 3;
+  return Math.max(0.45, Math.min(3.0, aspect));
+}
+
 /**
- * Pack weighted step entries into 1 or 2 balanced rows inside [x0 .. x0 + zoneW, y0 .. y0 + zoneH].
+ * Estimate physical text width in points for Times New Roman at `fontSizePt`.
  */
-function layoutWeightedStepClusters(stepEntries, zoneRect) {
+export function estimateTimesNewRomanLineWidthPt(text = '', fontSizePt = 11) {
+  let widthEm = 0;
+  let hasLatin = false;
+  for (const ch of String(text || '')) {
+    if (CJK_CHAR_RE.test(ch)) {
+      widthEm += 1.02;
+    } else {
+      hasLatin = true;
+      if (NARROW_CHAR_RE.test(ch)) widthEm += 0.31;
+      else if (UPPER_LATIN_RE.test(ch)) widthEm += 0.64;
+      else widthEm += 0.52;
+    }
+  }
+  // Word-boundary wrap factor for non-CJK spaces
+  const wrapSafety = hasLatin ? 1.07 : 1.02;
+  return widthEm * fontSizePt * wrapSafety;
+}
+
+/**
+ * Measure total wrapped line count and required vertical height (in points) for `lines` inside `innerWidthPt`.
+ */
+export function measureWrappedTextHeightPt(lines = [], innerWidthPt = 240, fontSizePt = 11) {
+  const safeW = Math.max(48, innerWidthPt);
+  const activeLines = lines && lines.length > 0 ? lines : [{ text: '' }];
+  let totalVisualLines = 0;
+
+  for (const ln of activeLines) {
+    const raw = String(ln?.text || '');
+    const segments = raw.split('\n');
+    for (const seg of segments) {
+      if (!seg.trim()) {
+        totalVisualLines += 1;
+      } else {
+        const wPt = estimateTimesNewRomanLineWidthPt(seg, fontSizePt);
+        totalVisualLines += Math.max(1, Math.ceil(wPt / safeW));
+      }
+    }
+  }
+
+  const lineHeightPt = fontSizePt * 1.31;
+  const paraGapPt = Math.max(0, activeLines.length - 1) * 1.6;
+  return {
+    totalVisualLines,
+    neededInnerHeightPt: totalVisualLines * lineHeightPt + paraGapPt
+  };
+}
+
+/**
+ * VBA `FitShapeTextToBox` equivalent:
+ * Tries 11pt with normal margins first; if needed, tightens margins and smoothly steps font down
+ * by 0.5pt increments down to 7.5pt so text never clips or overflows on Web or in exported .xlsx.
+ */
+export function solveTextBoxFit(lines, boxWidthPt, boxHeightPt, baseFontPt = 11, minFontPt = 7.5) {
+  const normalLR = 4.8;
+  const normalTB = 3.2;
+  const tightLR = 2.6;
+  const tightTB = 1.6;
+
+  // 1. Try base 11pt with normal comfortable margins
+  const availNormalH = Math.max(10, boxHeightPt - normalTB * 2);
+  const mNormal = measureWrappedTextHeightPt(lines, boxWidthPt - normalLR * 2, baseFontPt);
+  if (mNormal.neededInnerHeightPt <= availNormalH + 0.5) {
+    return {
+      fontSizePt: baseFontPt,
+      tightMargins: false,
+      wrappedLines: mNormal.totalVisualLines,
+      overflowed: false
+    };
+  }
+
+  // 2. Tighten margins (like VBA `FitShapeTextToBox` lines 10618-10621) and step down 0.5pt -> minFontPt
+  const availTightH = Math.max(10, boxHeightPt - tightTB * 2);
+  const innerTightW = Math.max(44, boxWidthPt - tightLR * 2);
+
+  let chosenSz = minFontPt;
+  let chosenLines = mNormal.totalVisualLines;
+  let fits = false;
+
+  for (let sz = baseFontPt; sz >= minFontPt - 0.001; sz = Number((sz - 0.5).toFixed(1))) {
+    const m = measureWrappedTextHeightPt(lines, innerTightW, sz);
+    chosenSz = sz;
+    chosenLines = m.totalVisualLines;
+    if (m.neededInnerHeightPt <= availTightH + 0.5) {
+      fits = true;
+      break;
+    }
+  }
+
+  return {
+    fontSizePt: chosenSz,
+    tightMargins: true,
+    wrappedLines: chosenLines,
+    overflowed: !fits
+  };
+}
+
+/**
+ * Fit an aspect-locked rectangle strictly matching `imgAspect` inside normalized `slotRect = { x, y, w, h }`,
+ * given the workspace's physical width/height ratio `wsAspect = wsWidthPt / wsHeightPt`.
+ * Guarantees 0px black padding bars!
+ */
+export function fitAspectLockedRect(slotRect, imgAspect, wsAspect, vAlign = 'center', hAlign = 'center') {
+  const safeImgAspect = clampAspect(imgAspect);
+  const slotPhysW = slotRect.w * wsAspect;
+  const slotPhysH = slotRect.h;
+  const slotPhysAspect = slotPhysW / Math.max(1e-6, slotPhysH);
+
+  let actualW = slotRect.w;
+  let actualH = slotRect.h;
+
+  if (safeImgAspect >= slotPhysAspect) {
+    actualW = slotRect.w;
+    actualH = (slotRect.w * wsAspect) / safeImgAspect;
+  } else {
+    actualH = slotRect.h;
+    actualW = (slotRect.h * safeImgAspect) / wsAspect;
+  }
+
+  let actualX = slotRect.x + (slotRect.w - actualW) * 0.5;
+  if (hAlign === 'left') actualX = slotRect.x;
+  else if (hAlign === 'right') actualX = slotRect.x + (slotRect.w - actualW);
+
+  let actualY = slotRect.y + (slotRect.h - actualH) * 0.5;
+  if (vAlign === 'top') actualY = slotRect.y;
+  else if (vAlign === 'bottom') actualY = slotRect.y + (slotRect.h - actualH);
+
+  return {
+    x: actualX,
+    y: actualY,
+    w: actualW,
+    h: actualH
+  };
+}
+
+/**
+ * Pack weighted step entries into 1 or 2 balanced rows inside `zoneRect`, sizing every photo
+ * strictly to its real aspect ratio (VBA `AssignTightRowPositions` + `LockAspectRatio`) and
+ * fitting every Floating TextBox against overflow.
+ */
+function layoutWeightedStepClusters(stepEntries, zoneRect, wsWidthPt, wsHeightPt) {
   const { x: zx, y: zy, w: zw, h: zh } = zoneRect;
   if (stepEntries.length === 0) return [];
 
-  const totalWeight = stepEntries.reduce((a, e) => a + e.weight, 0);
-  const numRows = stepEntries.length > 1 && totalWeight > 3 ? 2 : 1;
+  const wsAspect = wsWidthPt / Math.max(1, wsHeightPt);
+  const totalPhotoCount = stepEntries.reduce((a, e) => a + e.mainSubs.length, 0);
+  const totalAspectWeight = stepEntries.reduce((a, e) => a + e.aspectSum, 0);
+
+  // Split into 2 rows when there are multiple steps and horizontal photo span exceeds 1-row comfort
+  const numRows =
+    stepEntries.length > 1 && (totalPhotoCount > 3 || totalAspectWeight > 4.2 || stepEntries.length >= 4)
+      ? 2
+      : 1;
 
   const rows = [];
   if (numRows === 1) {
     rows.push(stepEntries);
   } else {
-    const targetHalf = totalWeight / 2;
-    const row1 = [];
-    const row2 = [];
+    const halfWeight = totalAspectWeight / 2;
     let acc = 0;
-    stepEntries.forEach((entry, idx) => {
-      if (row1.length === 0 || (acc + entry.weight <= Math.ceil(targetHalf) && idx < stepEntries.length - 1)) {
-        row1.push(entry);
-        acc += entry.weight;
-      } else {
-        row2.push(entry);
-      }
-    });
-    rows.push(row1);
-    if (row2.length > 0) rows.push(row2);
+    let splitIdx = 1;
+    for (let i = 0; i < stepEntries.length - 1; i += 1) {
+      acc += stepEntries[i].aspectSum;
+      splitIdx = i + 1;
+      if (acc >= halfWeight) break;
+    }
+    rows.push(stepEntries.slice(0, splitIdx));
+    rows.push(stepEntries.slice(splitIdx));
   }
 
-  const actualRows = rows.length;
-  const rowGap = 0.032;
-  // When only 1 row of steps exists, cap height to natural ~66% of workspace so photos & floating textbox stay crisp (not stretched to bottom)
-  const effectiveZoneH = actualRows === 1 ? Math.min(zh, 0.68) : zh;
-  const rowH = (effectiveZoneH - rowGap * (actualRows - 1)) / actualRows;
   const colGap = 0.018;
+  const subGap = 0.011;
+  const rowGap = numRows > 1 ? 0.028 : 0;
+  const txtGap = 0.010;
+  const rowH = (zh - rowGap * (rows.length - 1)) / rows.length;
+
+  // VBA Rev 11.2 Image-First Vertical Budget Floor:
+  // Single row: images get >= 58% (maxTextFrac = 0.40); Multi-row: images get >= 62% (maxTextFrac = 0.37)
+  const minTextFrac = numRows === 1 ? 0.19 : 0.24;
+  const maxTextFrac = numRows === 1 ? 0.40 : 0.37;
 
   const placedClusters = [];
 
   rows.forEach((rowItems, rIdx) => {
-    const rowWeight = rowItems.reduce((a, e) => a + e.weight, 0);
-    // When single cluster in a single row without filling full width, cap width cleanly if 1 single photo
-    const usableRowW =
-      actualRows === 1 && rowWeight === 1 && zw > 0.75 ? zw * 0.56 : zw;
-    const availW = usableRowW - colGap * (rowItems.length - 1);
     const ry = zy + rIdx * (rowH + rowGap);
+    const sumWeights = rowItems.reduce((a, e) => a + e.colWeight, 0) || 1;
+    const availRowW = Math.max(0.1, zw - colGap * (rowItems.length - 1));
+
+    // Provisional column widths proportional to each step's aspect sum
+    const colWidths = rowItems.map((entry) => availRowW * (entry.colWeight / sumWeights));
+
+    // Measure required 11pt text height across all steps in this row so text band expands naturally when needed
+    let maxNeededTextFrac = minTextFrac;
+    rowItems.forEach((entry, cIdx) => {
+      const boxWPt = colWidths[cIdx] * wsWidthPt;
+      const m11 = measureWrappedTextHeightPt(entry.compiled.lines, boxWPt - 10, 11);
+      const neededPt = m11.neededInnerHeightPt + 8;
+      const neededNormH = neededPt / Math.max(1, wsHeightPt);
+      const neededFrac = neededNormH / Math.max(1e-4, rowH);
+      if (neededFrac > maxNeededTextFrac) {
+        maxNeededTextFrac = neededFrac;
+      }
+    });
+
+    const textFrac = Math.max(minTextFrac, Math.min(maxTextFrac, maxNeededTextFrac));
+    const imgBandH = Math.max(0.08, rowH * (1 - textFrac) - txtGap);
+    const txtBandH = Math.max(0.05, rowH - imgBandH - txtGap);
 
     let curX = zx;
-    for (const item of rowItems) {
-      const cw = availW * (item.weight / rowWeight);
-      const lineCount = Math.max(1, item.compiled.lines.length);
-      // Image-first vertical split: media strip on top, Floating TextBox directly underneath
-      const textFrac = actualRows === 1
-        ? Math.min(0.36, Math.max(0.24, 0.12 + lineCount * 0.065))
-        : Math.min(0.38, Math.max(0.27, 0.14 + lineCount * 0.07));
-      const innerGap = 0.012;
-      const imgH = rowH * (1 - textFrac) - innerGap;
-      const txtH = rowH - imgH - innerGap;
+    rowItems.forEach((entry, cIdx) => {
+      const cw = colWidths[cIdx];
+      const nPhotos = entry.mainSubs.length;
+      const subAspects = entry.mainSubs.map((s) => clampAspect(getEffectiveSubDimensions(s).aspect));
 
-      // Arrange mainSubs side-by-side inside [curX, ry, cw, imgH]
-      const nPhotos = item.mainSubs.length;
-      const subGap = 0.007;
-      const singlePhotoW = (cw - subGap * (nPhotos - 1)) / nPhotos;
-      const photoRects = item.mainSubs.map((sub, pIdx) => ({
-        sub,
-        stepId: item.step.stepId,
-        rect: {
-          x: curX + pIdx * (singlePhotoW + subGap),
-          y: ry,
-          w: singlePhotoW,
-          h: imgH
-        }
-      }));
+      // Compute common height scale inside [cw x imgBandH] so sibling P.X.1 / P.X.2 photos share clean height
+      // while locking 100% to each photo's true aspect ratio (zero black padding bars!)
+      const availPhotosW = Math.max(0.04, cw - subGap * (nPhotos - 1));
+      const sumRawNormWAtFullBand = subAspects.reduce(
+        (acc, asp) => acc + (imgBandH * asp) / wsAspect,
+        0
+      );
+
+      const scaleF =
+        sumRawNormWAtFullBand > availPhotosW && sumRawNormWAtFullBand > 0
+          ? availPhotosW / sumRawNormWAtFullBand
+          : 1;
+
+      const commonPicH = imgBandH * scaleF;
+      const picWidths = subAspects.map((asp) => (commonPicH * asp) / wsAspect);
+      const totalGroupW = picWidths.reduce((a, b) => a + b, 0) + subGap * (nPhotos - 1);
+
+      // Center photo group horizontally inside its column slot (or left-align when single step in row)
+      const groupStartX =
+        rowItems.length === 1 && nPhotos > 1
+          ? curX
+          : curX + Math.max(0, (cw - totalGroupW) * 0.5);
+      // Anchor bottom of photo band right above the Floating TextBox so there's never a dead gap between photo & caption
+      const picY = ry + (imgBandH - commonPicH);
+
+      const photoRects = [];
+      let px = groupStartX;
+      entry.mainSubs.forEach((sub, idx) => {
+        const pw = picWidths[idx];
+        photoRects.push({
+          sub,
+          aspect: subAspects[idx],
+          rect: {
+            x: px,
+            y: picY,
+            w: pw,
+            h: commonPicH
+          }
+        });
+        px += pw + subGap;
+      });
+
+      // Floating TextBox width: matches photo group span (P.1.1.left .. P.1.2.right), or expands up to `cw`
+      // when a single portrait photo is narrower than a comfortable caption box
+      const minReadableTbW = Math.min(cw, Math.max(totalGroupW, 0.24));
+      const tbW = Math.min(cw, Math.max(totalGroupW, minReadableTbW));
+      const tbX =
+        tbW > totalGroupW + 1e-4
+          ? Math.max(curX, Math.min(curX + cw - tbW, groupStartX - (tbW - totalGroupW) * 0.5))
+          : groupStartX;
+
+      // Measure tight vertical text height so short 1-line captions don't create huge empty white boxes,
+      // while long trilingual captions use full txtBandH + smooth font step-down
+      const tbWidthPt = tbW * wsWidthPt;
+      const maxTbHeightPt = txtBandH * wsHeightPt;
+      const mAt11 = measureWrappedTextHeightPt(entry.compiled.lines, tbWidthPt - 9.6, 11);
+      const naturalTbHeightPt = Math.max(30, mAt11.neededInnerHeightPt + 8.5);
+      const finalTbHeightPt = Math.min(maxTbHeightPt, naturalTbHeightPt);
+      const finalTbH = finalTbHeightPt / Math.max(1, wsHeightPt);
 
       const textBoxRect = {
-        x: curX,
-        y: ry + imgH + innerGap,
-        w: cw,
-        h: txtH
+        x: tbX,
+        y: ry + imgBandH + txtGap,
+        w: tbW,
+        h: finalTbH
       };
 
+      const textFit = solveTextBoxFit(entry.compiled.lines, tbWidthPt, finalTbHeightPt, 11, 7.5);
+
       placedClusters.push({
-        step: item.step,
-        compiled: item.compiled,
-        clusterRect: { x: curX, y: ry, w: cw, h: rowH },
+        step: entry.step,
+        compiled: entry.compiled,
         photoRects,
         textBoxRect,
+        fontSizePt: textFit.fontSizePt,
+        tightMargins: textFit.tightMargins,
+        wrappedLines: textFit.wrappedLines,
         imageHeightPct: Math.round((1 - textFrac) * 100)
       });
 
       curX += cw + colGap;
-    }
+    });
   });
 
   return placedClusters;
+}
+
+/**
+ * Split station steps across ISO B4 pages considering both `maxStepsPerPage` and visual density
+ * (multi-photo steps + bottom BOM/Tools table height) so neither images nor text get crushed.
+ */
+function paginateStepsByDensity(allSteps, bomAndTools, maxStepsPerPage = 8) {
+  if (!allSteps || allSteps.length === 0) return [[]];
+
+  const tableRows = bomAndTools?.totalTableRows || 0;
+  // When bottom BOM/Tools occupies >=10 rows, cap last page density slightly tighter for readability
+  const maxMainPhotosPerPage = tableRows >= 10 ? 7 : 9;
+  const effectiveMaxSteps = tableRows >= 12 ? Math.min(maxStepsPerPage, 6) : maxStepsPerPage;
+
+  const chunks = [];
+  let curChunk = [];
+  let curPhotos = 0;
+
+  for (const stp of allSteps) {
+    const mainCount = Math.max(1, (stp.subItems || []).filter((s) => !isOkNgRole(s.role)).length);
+    if (
+      curChunk.length > 0 &&
+      (curChunk.length >= effectiveMaxSteps || curPhotos + mainCount > maxMainPhotosPerPage)
+    ) {
+      chunks.push(curChunk);
+      curChunk = [];
+      curPhotos = 0;
+    }
+    curChunk.push(stp);
+    curPhotos += mainCount;
+  }
+  if (curChunk.length > 0) chunks.push(curChunk);
+  return chunks;
 }
 
 /**
@@ -137,15 +391,7 @@ export function solveStationPages(station, project, maxStepsPerPage = 8) {
   const metrics = computeStationMetrics(station, project);
 
   const allSteps = station.steps || [];
-  const pageChunks = [];
-  if (allSteps.length === 0) {
-    pageChunks.push([]);
-  } else {
-    for (let i = 0; i < allSteps.length; i += maxStepsPerPage) {
-      pageChunks.push(allSteps.slice(i, i + maxStepsPerPage));
-    }
-  }
-
+  const pageChunks = paginateStepsByDensity(allSteps, bomAndTools, maxStepsPerPage);
   const totalPages = pageChunks.length;
 
   return pageChunks.map((stepsOnPage, pIdx) => {
@@ -164,6 +410,13 @@ export function solveStationPages(station, project, maxStepsPerPage = 8) {
           totalTableRows: 0
         };
 
+    const workspaceStartRow = 7;
+    const workspaceEndRow = Math.max(20, 54 - pageBomTools.totalTableRows);
+    const totalWsRows = workspaceEndRow - workspaceStartRow + 1;
+    const wsWidthPt = EXCEL_WS_WIDTH_PT;
+    const wsHeightPt = totalWsRows * EXCEL_WS_ROW_HT_PT;
+    const wsAspect = wsWidthPt / Math.max(1, wsHeightPt);
+
     // Separate Main Step photos vs OK/NG reference photos on this page
     const mainStepEntries = [];
     const okNgEntries = [];
@@ -177,10 +430,18 @@ export function solveStationPages(station, project, maxStepsPerPage = 8) {
       }
 
       if (mainSubs.length > 0) {
+        const aspectSum = mainSubs.reduce(
+          (sum, s) => sum + clampAspect(getEffectiveSubDimensions(s).aspect),
+          0
+        );
+        // Column weight proportional to actual combined aspect ratios (clamped so 1 wide step doesn't crush neighbors)
+        const colWeight = Math.max(0.85, Math.min(4.2, aspectSum));
         mainStepEntries.push({
           step: stp,
           mainSubs,
           compiled: compileStepContent(stp, project),
+          aspectSum,
+          colWeight,
           weight: Math.min(3, Math.max(1, mainSubs.length))
         });
       }
@@ -200,35 +461,45 @@ export function solveStationPages(station, project, maxStepsPerPage = 8) {
     const colSplitGap = hasOkNgCol && mainStepEntries.length > 0 ? 0.025 : 0;
     const mainZoneW = 1 - padX * 2 - okColW - colSplitGap;
 
-    const clusters = layoutWeightedStepClusters(mainStepEntries, {
-      x: padX,
-      y: padY,
-      w: Math.max(0.2, mainZoneW),
-      h: 1 - padY * 2
-    });
+    const clusters = layoutWeightedStepClusters(
+      mainStepEntries,
+      {
+        x: padX,
+        y: padY,
+        w: Math.max(0.2, mainZoneW),
+        h: 1 - padY * 2
+      },
+      wsWidthPt,
+      wsHeightPt
+    );
 
-    // Place OK / NG vertical comparison stack on the right (no TextBox!)
+    // Place OK / NG vertical comparison stack on the right — ALSO aspect-locked (zero black bars!)
     const okNgRects = [];
     if (hasOkNgCol) {
       const ox = 1 - padX - okColW;
       const nRefs = okNgEntries.length;
-      const vGap = 0.045;
-      const maxSingleH = nRefs === 1 ? 0.42 : Math.min(0.41, (1 - padY * 2 - vGap * (nRefs - 1)) / nRefs);
+      const vGap = 0.038;
+      const maxSingleH =
+        nRefs === 1 ? 0.44 : Math.min(0.43, (1 - padY * 2 - vGap * (nRefs - 1)) / nRefs);
+
       okNgEntries.forEach((item, idx) => {
+        const refDim = getEffectiveSubDimensions(item.sub);
+        const slot = {
+          x: ox,
+          y: padY + idx * (maxSingleH + vGap),
+          w: okColW,
+          h: maxSingleH
+        };
+        const lockedRect = fitAspectLockedRect(slot, refDim.aspect, wsAspect, 'top', 'center');
         okNgRects.push({
           sub: item.sub,
           stepId: item.stepId,
-          rect: {
-            x: ox,
-            y: padY + idx * (maxSingleH + vGap),
-            w: okColW,
-            h: maxSingleH
-          }
+          aspect: clampAspect(refDim.aspect),
+          rect: lockedRect
         });
       });
     }
 
-    // Station multi-line description matching `Mẫu MOI mới`
     const stDescParts = [station.stationTitle?.zh, station.stationTitle?.vi].filter(Boolean);
 
     return {
@@ -236,6 +507,7 @@ export function solveStationPages(station, project, maxStepsPerPage = 8) {
       totalPages,
       pageLabel: `${pageNo}/${totalPages}`,
       pagePreset,
+      wsAspect,
       header: {
         brandText: project?.meta?.brandText ?? 'LITEON®',
         brandLogoDataUrl: project?.meta?.brandLogoDataUrl || '',
@@ -260,14 +532,11 @@ export function solveStationPages(station, project, maxStepsPerPage = 8) {
         approvedBy1: project?.meta?.approvedBy1 || '',
         approvedBy2: project?.meta?.approvedBy2 || ''
       },
-      // Legacy-compatible `cells` alias + new spatial `clusters` & `okNgRects`
       cells: clusters,
       clusters,
       okNgRects,
-      // Exact Excel row allocation on A1:S55:
-      // Rows 1..6 = Header, Rows 7..(54 - totalTableRows) = Workspace, Rows (55 - totalTableRows)..54 = Tools/BOM, Row 55 = Sign-off
-      workspaceStartRow: 7,
-      workspaceEndRow: Math.max(20, 54 - pageBomTools.totalTableRows),
+      workspaceStartRow,
+      workspaceEndRow,
       bomAndTools: pageBomTools
     };
   });

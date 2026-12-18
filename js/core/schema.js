@@ -113,6 +113,12 @@ export function createSubMedia(actionLabelId, imageMeta = {}, libOrProject = nul
     fileName: imageMeta.fileName || '',
     naturalWidth: Number(imageMeta.naturalWidth) || 1280,
     naturalHeight: Number(imageMeta.naturalHeight) || 960,
+    transform: overrides.transform
+      ? {
+          rotateDeg: (((Number(overrides.transform.rotateDeg) || 0) % 360) + 360) % 360,
+          crop: overrides.transform.crop ? { ...overrides.transform.crop } : null
+        }
+      : { rotateDeg: 0, crop: null },
     actionLabelId: labelDef.id,
     params: {
       locations: [],
@@ -304,4 +310,203 @@ export function applyActionLabelToSubMedia(project, sub, newActionLabelId) {
     sub.params.toolSpec = labelDef.defaultTool.spec || '';
   }
   return sub;
+}
+
+function clamp01(v) {
+  return Math.max(0, Math.min(1, Number(v) || 0));
+}
+
+export function normalizeRotateDeg(deg) {
+  const raw = (((Math.round((Number(deg) || 0) / 90) * 90) % 360) + 360) % 360;
+  return raw === 90 || raw === 180 || raw === 270 ? raw : 0;
+}
+
+export function ensureSubTransform(sub) {
+  if (!sub.transform || typeof sub.transform !== 'object') {
+    sub.transform = { rotateDeg: 0, crop: null };
+  }
+  sub.transform.rotateDeg = normalizeRotateDeg(sub.transform.rotateDeg);
+  if (sub.transform.crop) {
+    const c = sub.transform.crop;
+    const w = Math.max(0.05, Math.min(1, Number(c.w) || 1));
+    const h = Math.max(0.05, Math.min(1, Number(c.h) || 1));
+    const x = Math.max(0, Math.min(1 - w, Number(c.x) || 0));
+    const y = Math.max(0, Math.min(1 - h, Number(c.y) || 0));
+    if (w >= 0.995 && h >= 0.995 && x <= 0.003 && y <= 0.003) {
+      sub.transform.crop = null;
+    } else {
+      sub.transform.crop = {
+        x: Number(x.toFixed(4)),
+        y: Number(y.toFixed(4)),
+        w: Number(w.toFixed(4)),
+        h: Number(h.toFixed(4))
+      };
+    }
+  } else {
+    sub.transform.crop = null;
+  }
+  return sub.transform;
+}
+
+/**
+ * Compute post-rotation & post-crop effective pixel dimensions and aspect ratio of a SubMedia photo.
+ */
+export function getEffectiveSubDimensions(sub) {
+  const baseW = Math.max(16, Number(sub?.naturalWidth) || 1280);
+  const baseH = Math.max(16, Number(sub?.naturalHeight) || 960);
+  const tf = ensureSubTransform(sub || { transform: { rotateDeg: 0, crop: null } });
+  const rot = tf.rotateDeg;
+  const rotW = rot === 90 || rot === 270 ? baseH : baseW;
+  const rotH = rot === 90 || rot === 270 ? baseW : baseH;
+  const cw = tf.crop ? tf.crop.w : 1;
+  const ch = tf.crop ? tf.crop.h : 1;
+  const effW = Math.max(16, rotW * cw);
+  const effH = Math.max(16, rotH * ch);
+  return {
+    baseW,
+    baseH,
+    rot,
+    rotW,
+    rotH,
+    crop: tf.crop,
+    effW,
+    effH,
+    aspect: effW / effH
+  };
+}
+
+/**
+ * Rotate a SubMedia photo +90° clockwise (R shortcut), rotating both any active crop rect
+ * and all drawn %UV annotations so callout marks remain locked onto their exact PCB locations.
+ */
+export function rotateSubMedia90CW(sub) {
+  if (!sub) return sub;
+  const tf = ensureSubTransform(sub);
+  tf.rotateDeg = normalizeRotateDeg(tf.rotateDeg + 90);
+
+  if (tf.crop) {
+    const c = tf.crop;
+    tf.crop = {
+      x: Number(clamp01(1 - (c.y + c.h)).toFixed(4)),
+      y: Number(clamp01(c.x).toFixed(4)),
+      w: Number(clamp01(c.h).toFixed(4)),
+      h: Number(clamp01(c.w).toFixed(4))
+    };
+  }
+
+  for (const ann of sub.annotations || []) {
+    if (ann.type === 'REGION_BOX') {
+      const ox = ann.xPct ?? 0.2;
+      const oy = ann.yPct ?? 0.2;
+      const ow = ann.wPct ?? 0.15;
+      const oh = ann.hPct ?? 0.15;
+      ann.xPct = Number(clamp01(1 - (oy + oh)).toFixed(4));
+      ann.yPct = Number(clamp01(ox).toFixed(4));
+      ann.wPct = Number(clamp01(oh).toFixed(4));
+      ann.hPct = Number(clamp01(ow).toFixed(4));
+    } else {
+      const ox = ann.xPct ?? 0.5;
+      const oy = ann.yPct ?? 0.5;
+      ann.xPct = Number(clamp01(1 - oy).toFixed(4));
+      ann.yPct = Number(clamp01(ox).toFixed(4));
+      if (ann.type === 'LOUPE' && ann.boxXPct != null && ann.boxYPct != null) {
+        const bx = ann.boxXPct;
+        const by = ann.boxYPct;
+        ann.boxXPct = Number(clamp01(1 - by).toFixed(4));
+        ann.boxYPct = Number(clamp01(bx).toFixed(4));
+      }
+    }
+  }
+  return sub;
+}
+
+/**
+ * Apply a relative crop rectangle { x, y, w, h } (in [0..1] of the currently visible view)
+ * non-destructively to `sub`, remapping existing annotations to stay aligned with cropped pixels.
+ */
+export function applyCropToSubMedia(sub, relCrop) {
+  if (!sub || !relCrop) return false;
+  const rx = clamp01(relCrop.x);
+  const ry = clamp01(relCrop.y);
+  const rw = Math.max(0.06, Math.min(1 - rx, Number(relCrop.w) || 1));
+  const rh = Math.max(0.06, Math.min(1 - ry, Number(relCrop.h) || 1));
+  if (rw >= 0.992 && rh >= 0.992 && rx <= 0.004 && ry <= 0.004) return false;
+
+  const tf = ensureSubTransform(sub);
+  const prev = tf.crop || { x: 0, y: 0, w: 1, h: 1 };
+  tf.crop = {
+    x: Number((prev.x + rx * prev.w).toFixed(4)),
+    y: Number((prev.y + ry * prev.h).toFixed(4)),
+    w: Number((rw * prev.w).toFixed(4)),
+    h: Number((rh * prev.h).toFixed(4))
+  };
+
+  for (const ann of sub.annotations || []) {
+    if (ann.type === 'REGION_BOX') {
+      const nw = Math.min(1, Math.max(0.03, (ann.wPct ?? 0.15) / rw));
+      const nh = Math.min(1, Math.max(0.03, (ann.hPct ?? 0.15) / rh));
+      const nx = Math.max(0, Math.min(1 - nw, ((ann.xPct ?? 0.2) - rx) / rw));
+      const ny = Math.max(0, Math.min(1 - nh, ((ann.yPct ?? 0.2) - ry) / rh));
+      ann.xPct = Number(nx.toFixed(4));
+      ann.yPct = Number(ny.toFixed(4));
+      ann.wPct = Number(nw.toFixed(4));
+      ann.hPct = Number(nh.toFixed(4));
+    } else {
+      ann.xPct = Number(clamp01(((ann.xPct ?? 0.5) - rx) / rw).toFixed(4));
+      ann.yPct = Number(clamp01(((ann.yPct ?? 0.5) - ry) / rh).toFixed(4));
+      if (ann.type === 'LOUPE' && ann.rPct != null) {
+        ann.rPct = Number(Math.min(0.35, Math.max(0.025, ann.rPct / Math.min(rw, rh))).toFixed(4));
+      }
+    }
+  }
+  ensureSubTransform(sub);
+  return true;
+}
+
+/**
+ * Reset non-destructive crop back to full original photo, remapping annotations back to full view.
+ */
+export function resetSubMediaCrop(sub) {
+  if (!sub) return false;
+  const tf = ensureSubTransform(sub);
+  if (!tf.crop) return false;
+  const prev = tf.crop;
+
+  for (const ann of sub.annotations || []) {
+    if (ann.type === 'REGION_BOX') {
+      ann.xPct = Number(clamp01(prev.x + (ann.xPct ?? 0.2) * prev.w).toFixed(4));
+      ann.yPct = Number(clamp01(prev.y + (ann.yPct ?? 0.2) * prev.h).toFixed(4));
+      ann.wPct = Number(Math.max(0.02, (ann.wPct ?? 0.15) * prev.w).toFixed(4));
+      ann.hPct = Number(Math.max(0.02, (ann.hPct ?? 0.15) * prev.h).toFixed(4));
+    } else {
+      ann.xPct = Number(clamp01(prev.x + (ann.xPct ?? 0.5) * prev.w).toFixed(4));
+      ann.yPct = Number(clamp01(prev.y + (ann.yPct ?? 0.5) * prev.h).toFixed(4));
+      if (ann.type === 'LOUPE' && ann.rPct != null) {
+        ann.rPct = Number(Math.max(0.02, ann.rPct * Math.min(prev.w, prev.h)).toFixed(4));
+      }
+    }
+  }
+  tf.crop = null;
+  return true;
+}
+
+/**
+ * Re-sequence SEQ_PIN numbers 1..N after deleting an annotation, and prune deleted box location tags.
+ */
+export function resequenceSubMediaAnnotations(sub, removedAnn = null) {
+  if (!sub || !Array.isArray(sub.annotations)) return;
+  let seqIdx = 1;
+  for (const ann of sub.annotations) {
+    if (ann.type === 'SEQ_PIN') {
+      ann.num = seqIdx++;
+    }
+  }
+  if (removedAnn?.type === 'REGION_BOX' && removedAnn.label) {
+    const stillUsed = sub.annotations.some(
+      (a) => a.type === 'REGION_BOX' && a.label === removedAnn.label
+    );
+    if (!stillUsed && Array.isArray(sub.params?.locations)) {
+      sub.params.locations = sub.params.locations.filter((l) => l !== removedAnn.label);
+    }
+  }
 }

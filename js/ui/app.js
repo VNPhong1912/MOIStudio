@@ -42,7 +42,12 @@ import {
   addImageToStation,
   mergeStepIntoPrevious,
   splitSubMediaToNewStep,
-  applyActionLabelToSubMedia
+  applyActionLabelToSubMedia,
+  ensureSubTransform,
+  rotateSubMedia90CW,
+  applyCropToSubMedia,
+  resetSubMediaCrop,
+  resequenceSubMediaAnnotations
 } from '../core/schema.js';
 
 import { compileStepContent } from '../core/clauseCompiler.js';
@@ -59,6 +64,10 @@ import {
 } from '../storage/idbStore.js';
 import {
   renderSubMediaIntoRect,
+  resolveTransformedSource,
+  computeSubMediaDrawRect,
+  getAnnotationHitRegions,
+  computeAspectMatchedBakeDimensions,
   drawHeaderLeftBrandAndCompliance,
   drawHeaderRightPpeIcons
 } from '../export/imageBaker.js';
@@ -68,6 +77,7 @@ import { LibraryWindowController, LIB_SYNC_CHANNEL } from './libraryWindow.js';
 const THEME_STORAGE_KEY = 'moi_studio_theme';
 const IDB_POOL_KEY = 'global_asset_pool_v1';
 const IDB_CLIP_KEY = 'global_clipboard_vault_v1';
+const MAX_HISTORY_STEPS = 35;
 
 // Crisp Reusable Inline Vector SVGs
 const SVG_ICONS = {
@@ -77,6 +87,8 @@ const SVG_ICONS = {
   boxDashed: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2" stroke-dasharray="3.6 2.6"/></svg>`,
   number: `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M10.5 9.5L12 8v8"/><line x1="10" y1="16" x2="14" y2="16"/></svg>`,
   loupe: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.8"/><line x1="20.5" y1="20.5" x2="16" y2="16"/><line x1="11" y1="8.2" x2="11" y2="13.8"/><line x1="8.2" y1="11" x2="13.8" y2="11"/></svg>`,
+  crop: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/></svg>`,
+  rotate: `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M3 22v-6h6"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/></svg>`,
   undo: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>`,
   tag: `<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>`,
   book: `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>`,
@@ -109,9 +121,20 @@ const state = {
   selectionFocus: 'PHOTO',
 
   // Multi-Click Tool State Machine (ESC resets all back to SELECT / OFF)
-  sheetTool: 'SELECT', // 'SELECT' | 'REGION_BOX' | 'SEQ_PIN' | 'LOUPE'
+  sheetTool: 'SELECT', // 'SELECT' | 'REGION_BOX' | 'SEQ_PIN' | 'LOUPE' | 'CROP'
   boxLineStyle: 'OFF', // 'OFF' | 'SOLID' | 'DASHED'
   loupeLevel: 0, // 0 | 1 | 2 | 3
+
+  // Selected single annotation in SELECT pointer mode ({ subId, idx } | null)
+  selectedAnnot: null,
+  annotDrag: null,
+  cropDrag: null,
+
+  // Memory-Light Global Undo/Redo History (35 steps, base64 strings interned by reference)
+  undoStack: [],
+  redoStack: [],
+  lastHistoryCoalesceKey: null,
+  lastHistoryCoalesceTs: 0,
 
   renamingStationId: null,
   pendingSheetGlide: null,
@@ -136,6 +159,132 @@ let poolSaveTimer = null;
 let toastTimer = null;
 let mergeDwellTimer = null;
 let splitHoldTimer = null;
+
+// ================= MEMORY-LIGHT GLOBAL UNDO / REDO ENGINE (CTRL+Z / CTRL+Y) =================
+const _histBlobPool = new Map();
+const _histBlobReverse = new Map();
+let _histBlobSeq = 1;
+
+function internHistoryBlob(str) {
+  if (typeof str !== 'string' || str.length < 256) return str;
+  if (_histBlobReverse.has(str)) return _histBlobReverse.get(str);
+  const token = `__HIST_BLOB_${_histBlobSeq++}__`;
+  _histBlobPool.set(token, str);
+  _histBlobReverse.set(str, token);
+  return token;
+}
+
+function deinternHistoryBlob(val) {
+  if (typeof val === 'string' && _histBlobPool.has(val)) {
+    return _histBlobPool.get(val);
+  }
+  return val;
+}
+
+function captureHistorySnapshot() {
+  if (!state.project) return null;
+  const compact = structuredClone(state.project);
+  if (compact.meta?.brandLogoDataUrl) {
+    compact.meta.brandLogoDataUrl = internHistoryBlob(compact.meta.brandLogoDataUrl);
+  }
+  for (const st of compact.stations || []) {
+    for (const stp of st.steps || []) {
+      for (const sub of stp.subItems || []) {
+        if (sub.imageDataUrl) {
+          sub.imageDataUrl = internHistoryBlob(sub.imageDataUrl);
+        }
+      }
+    }
+  }
+  return {
+    project: compact,
+    activeStationId: state.activeStationId,
+    activeStepId: state.activeStepId,
+    activeSubId: state.activeSubId,
+    selectedAnnot: state.selectedAnnot ? { ...state.selectedAnnot } : null
+  };
+}
+
+function restoreHistorySnapshot(snap) {
+  if (!snap?.project) return;
+  const hydrated = structuredClone(snap.project);
+  if (hydrated.meta?.brandLogoDataUrl) {
+    hydrated.meta.brandLogoDataUrl = deinternHistoryBlob(hydrated.meta.brandLogoDataUrl);
+  }
+  for (const st of hydrated.stations || []) {
+    for (const stp of st.steps || []) {
+      for (const sub of stp.subItems || []) {
+        if (sub.imageDataUrl) {
+          sub.imageDataUrl = deinternHistoryBlob(sub.imageDataUrl);
+        }
+      }
+    }
+  }
+  state.project = reindexProject(hydrated);
+  state.activeStationId = snap.activeStationId;
+  state.activeStepId = snap.activeStepId;
+  state.activeSubId = snap.activeSubId;
+  state.selectedAnnot = snap.selectedAnnot ? { ...snap.selectedAnnot } : null;
+}
+
+function syncUndoRedoButtons() {
+  const btnU = document.getElementById('btnGlobalUndo');
+  const btnR = document.getElementById('btnGlobalRedo');
+  if (btnU) btnU.disabled = state.undoStack.length === 0;
+  if (btnR) btnR.disabled = state.redoStack.length === 0;
+}
+
+function pushHistorySnapshot(coalesceKey = null) {
+  if (!state.project) return;
+  const now = Date.now();
+  if (
+    coalesceKey &&
+    state.lastHistoryCoalesceKey === coalesceKey &&
+    now - state.lastHistoryCoalesceTs < 950
+  ) {
+    state.lastHistoryCoalesceTs = now;
+    return;
+  }
+  state.lastHistoryCoalesceKey = coalesceKey;
+  state.lastHistoryCoalesceTs = now;
+
+  const snap = captureHistorySnapshot();
+  if (!snap) return;
+  state.undoStack.push(snap);
+  if (state.undoStack.length > MAX_HISTORY_STEPS) {
+    state.undoStack.shift();
+  }
+  state.redoStack = [];
+  syncUndoRedoButtons();
+}
+
+function performGlobalUndo() {
+  if (state.undoStack.length === 0) return;
+  const curSnap = captureHistorySnapshot();
+  if (curSnap) state.redoStack.push(curSnap);
+  const prev = state.undoStack.pop();
+  state.lastHistoryCoalesceKey = null;
+  restoreHistorySnapshot(prev);
+  ensureValidSelection();
+  syncUndoRedoButtons();
+  scheduleSave();
+  renderAll();
+  showToast('↶ Hoàn tác (Ctrl+Z)');
+}
+
+function performGlobalRedo() {
+  if (state.redoStack.length === 0) return;
+  const curSnap = captureHistorySnapshot();
+  if (curSnap) state.undoStack.push(curSnap);
+  const next = state.redoStack.pop();
+  state.lastHistoryCoalesceKey = null;
+  restoreHistorySnapshot(next);
+  ensureValidSelection();
+  syncUndoRedoButtons();
+  scheduleSave();
+  renderAll();
+  showToast('↷ Làm lại (Ctrl+Y)');
+}
 
 // ================= BASIC UTILITIES & PERSISTENCE =================
 function showToast(msg) {
@@ -511,8 +660,11 @@ function mountProDropdown(hostEl, { iconSvg, displayText, hasOverride = false, g
 
 // ================= MULTI-CLICK ICON TOOL STATE MACHINE & 2 SUGGESTED LABELS =================
 function resetActiveDrawingTools(silent = true) {
-  const wasActive = state.sheetTool !== 'SELECT' || state.dragBox !== null;
+  const wasActive =
+    state.sheetTool !== 'SELECT' || state.dragBox !== null || state.cropDrag !== null;
   state.dragBox = null;
+  state.cropDrag = null;
+  state.annotDrag = null;
   state.sheetTool = 'SELECT';
   state.boxLineStyle = 'OFF';
   state.loupeLevel = 0;
@@ -524,6 +676,8 @@ function resetActiveDrawingTools(silent = true) {
 }
 
 function cycleRegionBoxTool() {
+  state.selectedAnnot = null;
+  state.cropDrag = null;
   if (state.sheetTool !== 'REGION_BOX' || state.boxLineStyle === 'OFF') {
     state.sheetTool = 'REGION_BOX';
     state.boxLineStyle = 'SOLID';
@@ -540,6 +694,8 @@ function cycleRegionBoxTool() {
 }
 
 function toggleSeqPinTool() {
+  state.selectedAnnot = null;
+  state.cropDrag = null;
   if (state.sheetTool === 'SEQ_PIN') {
     resetActiveDrawingTools(true);
   } else {
@@ -552,6 +708,8 @@ function toggleSeqPinTool() {
 }
 
 function cycleLoupeTool(targetSub = getActiveSub()) {
+  state.selectedAnnot = null;
+  state.cropDrag = null;
   if (state.sheetTool !== 'LOUPE' || state.loupeLevel === 0) {
     state.sheetTool = 'LOUPE';
     state.loupeLevel = 1;
@@ -568,6 +726,7 @@ function cycleLoupeTool(targetSub = getActiveSub()) {
   if (targetSub && Array.isArray(targetSub.annotations) && targetSub.annotations.length > 0) {
     const lastAnn = targetSub.annotations[targetSub.annotations.length - 1];
     if (lastAnn.type === 'LOUPE') {
+      pushHistorySnapshot(`LOUPE_LVL_${targetSub.subId}`);
       lastAnn.sizeLevel = state.loupeLevel;
       delete lastAnn.rPct;
       scheduleSave();
@@ -579,8 +738,47 @@ function cycleLoupeTool(targetSub = getActiveSub()) {
   syncAllToolIconStrips();
 }
 
+function toggleCropTool() {
+  state.selectedAnnot = null;
+  state.dragBox = null;
+  if (state.sheetTool === 'CROP') {
+    resetActiveDrawingTools(true);
+    renderDraftingStage();
+  } else {
+    state.sheetTool = 'CROP';
+    state.boxLineStyle = 'OFF';
+    state.loupeLevel = 0;
+    syncAllToolIconStrips();
+    renderDraftingStage();
+    showToast('Kéo khung sáng trên ảnh để Crop (Esc: Hủy)');
+  }
+}
+
+function rotatePhoto90(targetSub = getActiveSub()) {
+  if (!targetSub) return;
+  pushHistorySnapshot();
+  state.selectedAnnot = null;
+  rotateSubMedia90CW(targetSub);
+  scheduleSave();
+  renderAll();
+  const deg = targetSub.transform?.rotateDeg || 0;
+  showToast(`↻ Đã xoay ảnh 90° (${deg}° · Phím R)`);
+}
+
+function resetPhotoCrop(targetSub = getActiveSub()) {
+  if (!targetSub || !targetSub.transform?.crop) return;
+  pushHistorySnapshot();
+  state.selectedAnnot = null;
+  if (resetSubMediaCrop(targetSub)) {
+    scheduleSave();
+    renderAll();
+    showToast('↺ Đã khôi phục khung ảnh gốc');
+  }
+}
+
 function toggleOkNgRole(step, sub, targetRole) {
   if (!step || !sub) return;
+  pushHistorySnapshot();
   if (sub.role === targetRole) {
     sub.role = step.subItems[0]?.subId === sub.subId ? 'PRIMARY_ACTION' : 'CHAINED_ACTION';
   } else {
@@ -597,6 +795,9 @@ function buildToolIconStripHtml(sub, withUndo = false) {
   const isBox = state.sheetTool === 'REGION_BOX' && state.boxLineStyle !== 'OFF';
   const isNum = state.sheetTool === 'SEQ_PIN';
   const isLoupe = state.sheetTool === 'LOUPE' && state.loupeLevel > 0;
+  const isCrop = state.sheetTool === 'CROP';
+  const hasCrop = Boolean(sub?.transform?.crop);
+  const rotDeg = sub?.transform?.rotateDeg || 0;
   const isOk = sub?.role === 'OK_SAMPLE';
   const isNg = sub?.role === 'NG_SAMPLE';
 
@@ -611,8 +812,16 @@ function buildToolIconStripHtml(sub, withUndo = false) {
     ? `${SVG_ICONS.loupe}<span class="tool-pip">${state.loupeLevel}×</span>`
     : SVG_ICONS.loupe;
 
+  const cropIcon = hasCrop && !isCrop
+    ? `${SVG_ICONS.crop}<span class="tool-pip">✓</span>`
+    : SVG_ICONS.crop;
+
+  const rotIcon = rotDeg
+    ? `${SVG_ICONS.rotate}<span class="tool-pip">${rotDeg}°</span>`
+    : `${SVG_ICONS.rotate}<span class="tool-pip">R</span>`;
+
   return `
-    <button type="button" class="tool-icon-tile ${isSelect ? 'active' : ''}" data-icon-act="SELECT" title="Chọn / Di chuyển">
+    <button type="button" class="tool-icon-tile ${isSelect ? 'active' : ''}" data-icon-act="SELECT" title="Con trỏ: Chọn / Kéo / Sửa góc / Nháy đúp sửa chữ / Delete xóa dấu">
       ${SVG_ICONS.cursor}
     </button>
     <button type="button" class="tool-icon-tile ${isBox ? 'active' : ''}" data-icon-act="BOX" title="Khoanh vùng (Lần 1: Nét liền · Lần 2: Nét đứt · Esc: Hủy)">
@@ -624,6 +833,12 @@ function buildToolIconStripHtml(sub, withUndo = false) {
     <button type="button" class="tool-icon-tile ${isLoupe ? 'active' : ''}" data-icon-act="LOUPE" title="Kính lúp (Bấm tối đa 3 lần tăng cỡ 1× -> 3× · Esc: Hủy)">
       ${loupeIcon}
     </button>
+    <button type="button" class="tool-icon-tile ${isCrop ? 'active' : ''}" data-icon-act="CROP" title="Cắt khung ảnh Crop (Kéo vùng cần lấy · Esc: Hủy)">
+      ${cropIcon}
+    </button>
+    <button type="button" class="tool-icon-tile" data-icon-act="ROTATE" title="Xoay ảnh +90° (Phím tắt: R)">
+      ${rotIcon}
+    </button>
     <button type="button" class="tool-icon-tile ok-tile ${isOk ? 'active' : ''}" data-icon-act="OK" title="Đánh dấu OK">
       OK
     </button>
@@ -632,7 +847,7 @@ function buildToolIconStripHtml(sub, withUndo = false) {
     </button>
     ${
       withUndo
-        ? `<button type="button" class="tool-icon-tile" data-icon-act="UNDO" title="Hoàn tác dấu vừa vẽ">${SVG_ICONS.undo}</button>`
+        ? `<button type="button" class="tool-icon-tile" data-icon-act="UNDO" title="Hoàn tác (Ctrl+Z)">${SVG_ICONS.undo}</button>`
         : ''
     }
   `;
@@ -645,21 +860,30 @@ function wireToolIconStripEvents(containerEl, step, sub) {
       e.stopPropagation();
       const act = btn.dataset.iconAct;
       if (act === 'SELECT') resetActiveDrawingTools(true);
-      else if (act === 'BOX') cycleRegionBoxTool();
-      else if (act === 'NUM') toggleSeqPinTool();
-      else if (act === 'LOUPE') cycleLoupeTool(sub);
-      else if (act === 'OK') {
+      else if (act === 'BOX') {
+        closeContextMenus();
+        cycleRegionBoxTool();
+      } else if (act === 'NUM') {
+        closeContextMenus();
+        toggleSeqPinTool();
+      } else if (act === 'LOUPE') {
+        closeContextMenus();
+        cycleLoupeTool(sub);
+      } else if (act === 'CROP') {
+        closeContextMenus();
+        toggleCropTool();
+      } else if (act === 'ROTATE') {
+        closeContextMenus();
+        rotatePhoto90(sub);
+      } else if (act === 'OK') {
         closeContextMenus();
         toggleOkNgRole(step, sub, 'OK_SAMPLE');
       } else if (act === 'NG') {
         closeContextMenus();
         toggleOkNgRole(step, sub, 'NG_SAMPLE');
       } else if (act === 'UNDO') {
-        if (sub && Array.isArray(sub.annotations) && sub.annotations.length > 0) {
-          sub.annotations.pop();
-          scheduleSave();
-          renderAll();
-        }
+        closeContextMenus();
+        performGlobalUndo();
       }
     };
   });
@@ -674,6 +898,10 @@ function syncAllToolIconStrips() {
   if (rightBar && sub) {
     rightBar.innerHTML = buildToolIconStripHtml(sub, false);
     wireToolIconStripEvents(rightBar, step, sub);
+  }
+  const cropRow = document.getElementById('rightCropResetRow');
+  if (cropRow) {
+    cropRow.hidden = !sub?.transform?.crop;
   }
 
   const ctxBar = document.getElementById('ctxTopIconBar');
@@ -768,6 +996,7 @@ function mergeStepIntoTarget(station, sourceStepId, targetStepId) {
 function placePoolAssetIntoStation(asset, targetStepId = null) {
   const station = getActiveStation();
   if (!station || !asset) return null;
+  pushHistorySnapshot();
   const res = addImageToStation(
     state.project,
     station.stationId,
@@ -786,6 +1015,7 @@ function placePoolAssetIntoStation(asset, targetStepId = null) {
   if (res) {
     state.activeStepId = res.step.stepId;
     state.activeSubId = res.sub.subId;
+    state.selectedAnnot = null;
     state.selectionFocus = 'PHOTO';
     scheduleSave();
     renderAll();
@@ -822,7 +1052,9 @@ function savePhotoToClipboard(step, sub, isCut = false) {
   if (state.clipboardVault.length > 24) state.clipboardVault.length = 24;
 
   if (isCut) {
+    pushHistorySnapshot();
     step.subItems = step.subItems.filter((m) => m.subId !== sub.subId);
+    state.selectedAnnot = null;
     reindexProject(state.project);
     ensureValidSelection();
     scheduleSave();
@@ -849,7 +1081,9 @@ function saveStationToClipboard(station, isCut = false) {
   if (state.clipboardVault.length > 24) state.clipboardVault.length = 24;
 
   if (isCut && state.project.stations.length > 1) {
+    pushHistorySnapshot();
     state.project.stations = state.project.stations.filter((s) => s.stationId !== station.stationId);
+    state.selectedAnnot = null;
     reindexProject(state.project);
     ensureValidSelection();
     scheduleSave();
@@ -862,6 +1096,7 @@ function saveStationToClipboard(station, isCut = false) {
 
 function pasteClipboardItem(clipItem, targetStepId = null) {
   if (!clipItem) return;
+  pushHistorySnapshot();
   if (clipItem.itemType === 'STATION') {
     const newSt = deepCloneStation(clipItem.payload);
     const curIdx = state.project.stations.findIndex((s) => s.stationId === state.activeStationId);
@@ -872,6 +1107,7 @@ function pasteClipboardItem(clipItem, targetStepId = null) {
     state.activeStationId = newSt.stationId;
     state.activeStepId = null;
     state.activeSubId = null;
+    state.selectedAnnot = null;
     ensureValidSelection();
     scheduleSave();
     renderAll();
@@ -891,6 +1127,7 @@ function pasteClipboardItem(clipItem, targetStepId = null) {
       reindexStation(station);
       state.activeStepId = dstStep.stepId;
       state.activeSubId = clonedSub.subId;
+      state.selectedAnnot = null;
       state.selectionFocus = 'PHOTO';
       scheduleSave();
       renderAll();
@@ -909,6 +1146,7 @@ function pasteClipboardItem(clipItem, targetStepId = null) {
   reindexStation(station);
   state.activeStepId = newStep.stepId;
   state.activeSubId = clonedSub.subId;
+  state.selectedAnnot = null;
   state.selectionFocus = 'PHOTO';
   scheduleSave();
   renderAll();
@@ -941,69 +1179,155 @@ function hideHoverPreview() {
   if (card) card.hidden = true;
 }
 
-// ================= CONTAIN-FIT GEOMETRY FOR DIRECT CANVAS ANNOTATION =================
-function computeCanvasContainRect(canvas, img) {
-  const rw = canvas.width;
-  const rh = canvas.height;
-  if (!img || !img.naturalWidth || !img.naturalHeight) {
-    return { drawX: 0, drawY: 0, drawW: rw, drawH: rh };
-  }
-  const imgAspect = img.naturalWidth / img.naturalHeight;
-  const boxAspect = rw / rh;
-  let drawW = rw;
-  let drawH = rh;
-  let drawX = 0;
-  let drawY = 0;
-  if (imgAspect > boxAspect) {
-    drawW = rw;
-    drawH = rw / imgAspect;
-    drawY = (rh - drawH) / 2;
-  } else {
-    drawH = rh;
-    drawW = rh * imgAspect;
-    drawX = (rw - drawW) / 2;
-  }
-  return { drawX, drawY, drawW, drawH };
+// ================= ASPECT-LOCKED GEOMETRY & POINTER HIT-TESTING FOR DIRECT CANVAS EDITING =================
+function computeCanvasDrawRectForSub(canvas, rawImg, sub) {
+  const src = rawImg ? resolveTransformedSource(rawImg, sub, false) : null;
+  const srcW = src ? src.naturalWidth || src.width || 0 : 0;
+  const srcH = src ? src.naturalHeight || src.height || 0 : 0;
+  return computeSubMediaDrawRect({ x: 0, y: 0, w: canvas.width, h: canvas.height }, srcW, srcH, false);
 }
 
-function pointerEventToCanvasUv(ev, canvas, img) {
+function pointerEventToCanvasPointAndUv(ev, canvas, rawImg, sub) {
   const rect = canvas.getBoundingClientRect();
-  const px = (ev.clientX - rect.left) * (canvas.width / rect.width);
-  const py = (ev.clientY - rect.top) * (canvas.height / rect.height);
-  const { drawX, drawY, drawW, drawH } = computeCanvasContainRect(canvas, img);
-  const u = Math.min(1, Math.max(0, (px - drawX) / drawW));
-  const v = Math.min(1, Math.max(0, (py - drawY) / drawH));
-  return { u, v };
+  const pxScale = canvas.width / Math.max(1, rect.width);
+  const pyScale = canvas.height / Math.max(1, rect.height);
+  const px = (ev.clientX - rect.left) * pxScale;
+  const py = (ev.clientY - rect.top) * pyScale;
+  const drawRect = computeCanvasDrawRectForSub(canvas, rawImg, sub);
+  const { drawX, drawY, drawW, drawH } = drawRect;
+  const u = Math.min(1, Math.max(0, (px - drawX) / Math.max(1, drawW)));
+  const v = Math.min(1, Math.max(0, (py - drawY) / Math.max(1, drawH)));
+  return { px, py, u, v, pxScale, drawRect };
 }
 
-function openFloatingLocationPopup(boxAnn, sub, screenX, screenY, onCommitted) {
+/**
+ * Hit-test annotations in reverse draw order (topmost first) for pointer SELECT manipulation.
+ */
+function hitTestCanvasAnnotation(px, py, pxScale, canvas, sub, rawImg) {
+  const { drawRect, regions } = getAnnotationHitRegions(
+    sub,
+    { x: 0, y: 0, w: canvas.width, h: canvas.height },
+    rawImg
+  );
+  const handleTol = Math.max(8, 9.5 * pxScale);
+  const bodyPad = Math.max(4, 5 * pxScale);
+
+  for (let i = regions.length - 1; i >= 0; i -= 1) {
+    const reg = regions[i];
+    if (reg.type === 'SEQ_PIN') {
+      const rx = reg.center.rx + bodyPad;
+      const ry = reg.center.ry + bodyPad;
+      const dx = (px - reg.center.x) / rx;
+      const dy = (py - reg.center.y) / ry;
+      if (dx * dx + dy * dy <= 1) {
+        return { mode: 'MOVE_PIN', idx: reg.idx, ann: reg.ann, cursor: 'move', drawRect };
+      }
+    } else if (reg.type === 'REGION_BOX') {
+      for (const [corner, hPt] of Object.entries(reg.handles)) {
+        if (Math.hypot(px - hPt.x, py - hPt.y) <= handleTol) {
+          const cursor = corner === 'NW' || corner === 'SE' ? 'nwse-resize' : 'nesw-resize';
+          return {
+            mode: 'RESIZE_BOX',
+            corner,
+            idx: reg.idx,
+            ann: reg.ann,
+            cursor,
+            drawRect
+          };
+        }
+      }
+      const b = reg.box;
+      if (
+        px >= b.x - bodyPad &&
+        px <= b.x + b.w + bodyPad &&
+        py >= b.y - bodyPad &&
+        py <= b.y + b.h + bodyPad
+      ) {
+        return { mode: 'MOVE_BOX', idx: reg.idx, ann: reg.ann, cursor: 'move', drawRect };
+      }
+    } else if (reg.type === 'LOUPE') {
+      const ib = reg.insetBox;
+      if (
+        px >= ib.x - bodyPad &&
+        px <= ib.x + ib.w + bodyPad &&
+        py >= ib.y - bodyPad &&
+        py <= ib.y + ib.h + bodyPad
+      ) {
+        const origBoxU = (ib.x + ib.w / 2 - drawRect.drawX) / Math.max(1, drawRect.drawW);
+        const origBoxV = (ib.y + ib.h / 2 - drawRect.drawY) / Math.max(1, drawRect.drawH);
+        return {
+          mode: 'MOVE_LOUPE_BOX',
+          idx: reg.idx,
+          ann: reg.ann,
+          origBoxU,
+          origBoxV,
+          cursor: 'move',
+          drawRect
+        };
+      }
+      if (Math.hypot(px - reg.targetCircle.x, py - reg.targetCircle.y) <= reg.targetCircle.r + bodyPad) {
+        return { mode: 'MOVE_LOUPE_TARGET', idx: reg.idx, ann: reg.ann, cursor: 'move', drawRect };
+      }
+    }
+  }
+  return null;
+}
+
+function openFloatingLocationPopup(boxAnn, sub, screenX, screenY, onCommitted, isEditExisting = false) {
   const popup = document.getElementById('sheetLocPopup');
   const inp = document.getElementById('sheetLocInput');
   const btnApply = document.getElementById('btnApplySheetLoc');
   const btnSkip = document.getElementById('btnSkipSheetLoc');
 
+  const prevLabel = String(boxAnn.label || '').trim();
   const clampedX = Math.max(12, Math.min(window.innerWidth - 238, screenX - 30));
   const clampedY = Math.max(56, Math.min(window.innerHeight - 130, screenY + 12));
   popup.style.left = `${clampedX}px`;
   popup.style.top = `${clampedY}px`;
   popup.hidden = false;
-  inp.value = '';
-  setTimeout(() => inp.focus(), 15);
+  inp.value = prevLabel;
+  setTimeout(() => {
+    inp.focus();
+    inp.select();
+  }, 15);
 
-  const commit = (val) => {
-    const clean = String(val || '').trim();
-    if (clean) {
-      boxAnn.label = clean;
-      const curLocs = Array.isArray(sub.params.locations)
+  const commit = (val, cancelled = false) => {
+    if (!cancelled) {
+      const clean = String(val || '').trim();
+      if (isEditExisting && clean !== prevLabel) {
+        pushHistorySnapshot();
+      }
+      let curLocs = Array.isArray(sub.params.locations)
         ? [...sub.params.locations]
         : String(sub.params.locations || '')
             .split(/[,;]+/)
             .map((s) => s.trim())
             .filter(Boolean);
-      if (!curLocs.includes(clean)) curLocs.push(clean);
-      sub.params.locations = curLocs;
-      if (curLocs.length > (Number(sub.params.qty) || 1)) {
-        sub.params.qty = curLocs.length;
+
+      if (isEditExisting && prevLabel && clean !== prevLabel) {
+        const otherHasPrev = (sub.annotations || []).some(
+          (a) => a !== boxAnn && a.type === 'REGION_BOX' && a.label === prevLabel
+        );
+        if (!otherHasPrev) {
+          if (clean) {
+            const idx = curLocs.indexOf(prevLabel);
+            if (idx >= 0) curLocs[idx] = clean;
+            else if (!curLocs.includes(clean)) curLocs.push(clean);
+          } else {
+            curLocs = curLocs.filter((l) => l !== prevLabel);
+          }
+        } else if (clean && !curLocs.includes(clean)) {
+          curLocs.push(clean);
+        }
+        boxAnn.label = clean;
+        sub.params.locations = [...new Set(curLocs)];
+      } else if (clean) {
+        boxAnn.label = clean;
+        if (!curLocs.includes(clean)) curLocs.push(clean);
+        sub.params.locations = curLocs;
+        if (curLocs.length > (Number(sub.params.qty) || 1)) {
+          sub.params.qty = curLocs.length;
+        }
       }
     }
     popup.hidden = true;
@@ -1013,14 +1337,14 @@ function openFloatingLocationPopup(boxAnn, sub, screenX, screenY, onCommitted) {
   inp.onkeydown = (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
-      commit(inp.value);
+      commit(inp.value, false);
     } else if (e.key === 'Escape') {
       e.preventDefault();
-      commit('');
+      commit('', true);
     }
   };
-  btnApply.onclick = () => commit(inp.value);
-  btnSkip.onclick = () => commit('');
+  btnApply.onclick = () => commit(inp.value, false);
+  btnSkip.onclick = () => commit('', true);
 }
 
 // ================= ALL-ICON ZERO-SCROLL RIGHT-CLICK PHOTO CONTEXT MENU =================
@@ -1051,8 +1375,8 @@ function openPhotoContextMenu(clientX, clientY, step, sub) {
   const menu = document.getElementById('photoContextMenu');
   menu.hidden = false;
 
-  const mw = menu.offsetWidth || 306;
-  const mh = menu.offsetHeight || 226;
+  const mw = menu.offsetWidth || 322;
+  const mh = menu.offsetHeight || 236;
   const x = Math.max(10, Math.min(window.innerWidth - mw - 10, clientX + 6));
   const y = Math.max(52, Math.min(window.innerHeight - mh - 10, clientY + 6));
   menu.style.left = `${x}px`;
@@ -1079,6 +1403,7 @@ function renderPhotoContextMenuContent() {
   const stepIdx = station.steps.findIndex((s) => s.stepId === step.stepId);
   const canSplit = step.subItems.length > 1;
   const canMergePrev = stepIdx > 0;
+  const hasCrop = Boolean(sub.transform?.crop);
 
   const { topTwo, groups } = buildTwoSuggestionsAndDropdownGroups(station);
   const activeLbl = findActionLabelById(sub.actionLabelId, state.project);
@@ -1090,10 +1415,15 @@ function renderPhotoContextMenuContent() {
   const effCt = computeStepCtSec(step, state.project);
 
   menu.innerHTML = `
-    <!-- 1. TOP PRIORITY: ALL-ICON TOOL BAR (Select · Solid/Dashed Box · Number · Loupe 1x..3x · OK · NG · Undo) -->
+    <!-- 1. TOP PRIORITY: ALL-ICON TOOL BAR (Select · Box · Number · Loupe · Crop · Rotate R · OK · NG · Undo) -->
     <div id="ctxTopIconBar" class="ctx-icon-bar">
       ${buildToolIconStripHtml(sub, true)}
     </div>
+    ${
+      hasCrop
+        ? `<div class="crop-reset-banner"><span>Đã cắt khung ảnh</span><button type="button" class="micro-link-btn" id="ctxResetCropBtn">↺ Ảnh gốc</button></div>`
+        : ''
+    }
 
     <!-- 2. LABEL PRIORITY: STRICTLY 2 SUGGESTED STATION LABELS (1 ROW) + PRO DROPDOWN BELOW -->
     <div class="suggested-2col">
@@ -1120,7 +1450,7 @@ function renderPhotoContextMenuContent() {
         <span id="ctxCtVal">${effCt}s</span>
         <button type="button" id="ctxCtPlus">+</button>
       </div>
-      <label class="icon-input-box" title="Mã liệu P/N">
+      <label class="icon-input-box" title="Mã liệu P/N (Tổng hợp xuống bảng BOM)">
         <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="8" y1="8" x2="8" y2="16"/><line x1="14" y1="8" x2="14" y2="16"/></svg>
         <input id="ctxPnInp" type="text" placeholder="P/N..." value="${escapeHtml(sub.params.partCode || '')}" />
       </label>
@@ -1145,8 +1475,17 @@ function renderPhotoContextMenuContent() {
 
   wireToolIconStripEvents(menu.querySelector('#ctxTopIconBar'), step, sub);
 
+  const resetCropBtn = menu.querySelector('#ctxResetCropBtn');
+  if (resetCropBtn) {
+    resetCropBtn.onclick = () => {
+      closeContextMenus();
+      resetPhotoCrop(sub);
+    };
+  }
+
   menu.querySelectorAll('[data-ctx-sug]').forEach((btn) => {
     btn.onclick = () => {
+      pushHistorySnapshot();
       applyActionLabelToSubMedia(state.project, sub, btn.dataset.ctxSug);
       step.manualTextOverride = null;
       scheduleSave();
@@ -1163,6 +1502,7 @@ function renderPhotoContextMenuContent() {
     selectedValue: sub.actionLabelId,
     searchable: true,
     onSelect: (newLabelId) => {
+      pushHistorySnapshot();
       applyActionLabelToSubMedia(state.project, sub, newLabelId);
       step.manualTextOverride = null;
       scheduleSave();
@@ -1178,6 +1518,7 @@ function renderPhotoContextMenuContent() {
 
   const locInp = menu.querySelector('#ctxLocInp');
   locInp.oninput = () => {
+    pushHistorySnapshot(`CTX_LOC_${sub.subId}`);
     sub.params.locations = locInp.value
       .split(/[,;]+/)
       .map((s) => s.trim())
@@ -1195,6 +1536,7 @@ function renderPhotoContextMenuContent() {
 
   const pnInp = menu.querySelector('#ctxPnInp');
   pnInp.oninput = () => {
+    pushHistorySnapshot(`CTX_PN_${sub.subId}`);
     sub.params.partCode = pnInp.value.trim();
     scheduleSave();
     renderRightTray();
@@ -1205,6 +1547,7 @@ function renderPhotoContextMenuContent() {
   };
 
   const adjustStepCt = (delta) => {
+    pushHistorySnapshot(`CTX_CT_${step.stepId}`);
     const cur = computeStepCtSec(step, state.project) || 6;
     step.ctManualSec = Number(Math.max(0.5, cur + delta).toFixed(1));
     menu.querySelector('#ctxCtVal').textContent = `${step.ctManualSec}s`;
@@ -1229,7 +1572,9 @@ function renderPhotoContextMenuContent() {
     pasteClipboardItem(topPhoto);
   };
   menu.querySelector('#ctxDelBtn').onclick = () => {
+    pushHistorySnapshot();
     step.subItems = step.subItems.filter((m) => m.subId !== sub.subId);
+    state.selectedAnnot = null;
     reindexProject(state.project);
     ensureValidSelection();
     scheduleSave();
@@ -1238,6 +1583,7 @@ function renderPhotoContextMenuContent() {
   };
 
   menu.querySelector('#ctxManualMergeBtn').onclick = () => {
+    pushHistorySnapshot();
     if (mergeStepIntoPrevious(state.project, station.stationId, step.stepId)) {
       ensureValidSelection();
       scheduleSave();
@@ -1246,6 +1592,7 @@ function renderPhotoContextMenuContent() {
     }
   };
   menu.querySelector('#ctxManualSplitBtn').onclick = () => {
+    pushHistorySnapshot();
     if (splitSubMediaToNewStep(state.project, station.stationId, step.stepId, sub.subId)) {
       ensureValidSelection();
       scheduleSave();
@@ -1297,11 +1644,13 @@ function openStationContextMenu(clientX, clientY, station) {
 }
 
 function deleteStationById(stationId) {
+  pushHistorySnapshot();
   if (state.project.stations.length <= 1) {
     state.project.stations[0].steps = [];
   } else {
     state.project.stations = state.project.stations.filter((s) => s.stationId !== stationId);
   }
+  state.selectedAnnot = null;
   reindexProject(state.project);
   ensureValidSelection();
   scheduleSave();
@@ -1346,6 +1695,7 @@ function renderTopProcessFlow() {
       const nextCode = renameInp.value.trim();
       state.renamingStationId = null;
       if (target && nextCode && nextCode !== target.stationCode) {
+        pushHistorySnapshot();
         target.stationCode = nextCode;
         target.family = detectStationFamily(nextCode);
         target.stationTitle = buildDefaultStationTitle(nextCode, target.family);
@@ -1421,6 +1771,7 @@ function renderTopProcessFlow() {
       const toIdx = stations.findIndex((s) => s.stationId === stId);
       state.dragPayload = null;
       if (fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx) {
+        pushHistorySnapshot();
         const [moved] = stations.splice(fromIdx, 1);
         stations.splice(toIdx, 0, moved);
         reindexProject(state.project);
@@ -1453,6 +1804,7 @@ function renderMeaneeLangBar() {
 
   bar.querySelectorAll('[data-toggle-lang]').forEach((btn) => {
     btn.onclick = () => {
+      pushHistorySnapshot();
       state.project.meta.langOrder = toggleLanguageInOrder(state.project.meta.langOrder, btn.dataset.toggleLang);
       scheduleSave();
       renderMeaneeLangBar();
@@ -1690,6 +2042,7 @@ function renderBottomPillBar() {
       pillEl.classList.add('splitting-hold');
       splitHoldTimer = setTimeout(() => {
         pillEl.classList.remove('splitting-hold');
+        pushHistorySnapshot();
         if (splitSubMediaToNewStep(state.project, station.stationId, stepId, subId)) {
           ensureValidSelection();
           scheduleSave();
@@ -1786,6 +2139,7 @@ function renderBottomPillBar() {
           const dstStep = station.steps.find((s) => s.stepId === targetStepId);
           if (!srcStep || !dstStep) return;
 
+          pushHistorySnapshot();
           if (srcStep.subItems.length > 1) {
             const subIdx = srcStep.subItems.findIndex((m) => m.subId === p.subId);
             if (subIdx >= 0) {
@@ -1807,6 +2161,7 @@ function renderBottomPillBar() {
           const fromIdx = station.steps.findIndex((s) => s.stepId === p.stepId);
           const toIdx = station.steps.findIndex((s) => s.stepId === targetStepId);
           if (fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx) {
+            pushHistorySnapshot();
             const [moved] = station.steps.splice(fromIdx, 1);
             station.steps.splice(toIdx, 0, moved);
             reindexStation(station);
@@ -1852,6 +2207,7 @@ function renderRightTray() {
         ],
         selectedValue: station.family,
         onSelect: (newFam) => {
+          pushHistorySnapshot();
           station.family = newFam;
           station.stationTitle = buildDefaultStationTitle(station.stationCode, newFam);
           scheduleSave();
@@ -1885,10 +2241,14 @@ function renderRightTray() {
 
     document.getElementById('inspPhotoBadge').textContent = sub.badge;
 
-    // 1. All-Icon Tool Bar
+    // 1. All-Icon Tool Bar & Crop Status Row
     const toolBarEl = document.getElementById('rightToolIconBar');
     toolBarEl.innerHTML = buildToolIconStripHtml(sub, false);
     wireToolIconStripEvents(toolBarEl, step, sub);
+    const cropRowEl = document.getElementById('rightCropResetRow');
+    if (cropRowEl) {
+      cropRowEl.hidden = !sub.transform?.crop;
+    }
 
     // 2. Strictly 2 Station-Suggested Labels + Pro Replacement Dropdown Below
     const { topTwo, groups } = buildTwoSuggestionsAndDropdownGroups(station);
@@ -1904,6 +2264,7 @@ function renderRightTray() {
       .join('');
     sugHost.querySelectorAll('[data-right-sug]').forEach((btn) => {
       btn.onclick = () => {
+        pushHistorySnapshot();
         applyActionLabelToSubMedia(state.project, sub, btn.dataset.rightSug);
         step.manualTextOverride = null;
         scheduleSave();
@@ -1919,6 +2280,7 @@ function renderRightTray() {
       selectedValue: sub.actionLabelId,
       searchable: true,
       onSelect: (newId) => {
+        pushHistorySnapshot();
         applyActionLabelToSubMedia(state.project, sub, newId);
         step.manualTextOverride = null;
         scheduleSave();
@@ -1967,6 +2329,7 @@ function renderRightTray() {
       ],
       selectedValue: curPolId,
       onSelect: (newPol) => {
+        pushHistorySnapshot();
         sub.params.polarity = newPol;
         scheduleSave();
         renderRightTray();
@@ -2012,6 +2375,7 @@ function renderRightTray() {
       ],
       selectedValue: curRoleObj.id,
       onSelect: (newRole) => {
+        pushHistorySnapshot();
         sub.role = newRole;
         reindexProject(state.project);
         step.manualTextOverride = null;
@@ -2142,6 +2506,9 @@ function startInlineSheetCellEdit(cellEl, station) {
     committed = true;
     if (!cancel) {
       const val = editor.value.trim();
+      if (val !== String(currentVal).trim()) {
+        pushHistorySnapshot();
+      }
       switch (field) {
         case 'modelName': meta.modelName = val; break;
         case 'docNoPrefix': meta.docNoPrefix = val; break;
@@ -2236,9 +2603,10 @@ function renderDraftingStage() {
           for (const pItem of cluster.photoRects) {
             const r = pItem.rect;
             const isAct = pItem.sub.subId === state.activeSubId;
+            const bakeDim = computeAspectMatchedBakeDimensions(pItem.sub, 420);
             floatingElements.push(
               `<canvas class="moi-floating-photo ${isAct ? 'active-sub' : ''} ${toolArmed ? 'tool-armed' : ''}"
-                 width="580" height="400"
+                 width="${bakeDim.widthPx}" height="${bakeDim.heightPx}"
                  style="left:${(r.x * 100).toFixed(2)}%; top:${(r.y * 100).toFixed(2)}%; width:${(r.w * 100).toFixed(2)}%; height:${(r.h * 100).toFixed(2)}%;"
                  data-step-id="${cluster.step.stepId}"
                  data-sub-id="${pItem.sub.subId}"></canvas>`
@@ -2247,13 +2615,16 @@ function renderDraftingStage() {
 
           const tb = cluster.textBoxRect;
           const isStepSel = cluster.step.stepId === state.activeStepId;
+          const webFontPx = ((cluster.fontSizePt || 11) * (14.6 / 11)).toFixed(2);
+          const webPad = cluster.tightMargins ? '2.5px 5px' : '5px 8px';
+          const webLh = cluster.tightMargins ? '1.26' : '1.32';
           const linesHtml = cluster.compiled.lines
             .map((ln) => `<div class="moi-line">${escapeHtml(ln.text)}</div>`)
             .join('');
 
           floatingElements.push(
             `<div class="moi-floating-textbox ${isStepSel ? 'selected' : ''}"
-               style="left:${(tb.x * 100).toFixed(2)}%; top:${(tb.y * 100).toFixed(2)}%; width:${(tb.w * 100).toFixed(2)}%; height:${(tb.h * 100).toFixed(2)}%;"
+               style="left:${(tb.x * 100).toFixed(2)}%; top:${(tb.y * 100).toFixed(2)}%; width:${(tb.w * 100).toFixed(2)}%; height:${(tb.h * 100).toFixed(2)}%; font-size:${webFontPx}px; padding:${webPad}; line-height:${webLh};"
                data-step-id="${cluster.step.stepId}">
                ${linesHtml}
              </div>`
@@ -2263,9 +2634,10 @@ function renderDraftingStage() {
         for (const refItem of pg.okNgRects) {
           const r = refItem.rect;
           const isAct = refItem.sub.subId === state.activeSubId;
+          const refDim = computeAspectMatchedBakeDimensions(refItem.sub, 400);
           floatingElements.push(
             `<canvas class="moi-floating-photo ${isAct ? 'active-sub' : ''} ${toolArmed ? 'tool-armed' : ''}"
-               width="560" height="380"
+               width="${refDim.widthPx}" height="${refDim.heightPx}"
                style="left:${(r.x * 100).toFixed(2)}%; top:${(r.y * 100).toFixed(2)}%; width:${(r.w * 100).toFixed(2)}%; height:${(r.h * 100).toFixed(2)}%;"
                data-step-id="${refItem.stepId}"
                data-sub-id="${refItem.sub.subId}"></canvas>`
@@ -2406,6 +2778,8 @@ function renderDraftingStage() {
     };
   });
 
+  const canvasRedrawMap = new Map();
+
   stageEl.querySelectorAll('.moi-floating-photo').forEach((cvs) => {
     const stp = station.steps.find((s) => s.stepId === cvs.dataset.stepId);
     const sub = stp?.subItems.find((m) => m.subId === cvs.dataset.subId);
@@ -2415,15 +2789,22 @@ function renderDraftingStage() {
       const ctx = cvs.getContext('2d');
       ctx.clearRect(0, 0, cvs.width, cvs.height);
       const cached = state.imageCache.get(sub.imageDataUrl) || null;
-      renderSubMediaIntoRect(ctx, cached?.complete ? cached : null, sub, {
-        x: 0,
-        y: 0,
-        w: cvs.width,
-        h: cvs.height
-      });
+      const selIdx =
+        state.sheetTool === 'SELECT' && state.selectedAnnot?.subId === sub.subId
+          ? state.selectedAnnot.idx
+          : -1;
+
+      renderSubMediaIntoRect(
+        ctx,
+        cached?.complete ? cached : null,
+        sub,
+        { x: 0, y: 0, w: cvs.width, h: cvs.height },
+        true,
+        { selectedAnnotIdx: selIdx }
+      );
 
       if (state.dragBox && state.dragBox.canvas === cvs) {
-        const { drawX, drawY, drawW, drawH } = computeCanvasContainRect(cvs, cached);
+        const { drawX, drawY, drawW, drawH } = computeCanvasDrawRectForSub(cvs, cached, sub);
         const x1 = drawX + Math.min(state.dragBox.startU, state.dragBox.curU) * drawW;
         const y1 = drawY + Math.min(state.dragBox.startV, state.dragBox.curV) * drawH;
         const bw = Math.abs(state.dragBox.curU - state.dragBox.startU) * drawW;
@@ -2437,8 +2818,54 @@ function renderDraftingStage() {
         ctx.strokeRect(x1, y1, bw, bh);
         ctx.restore();
       }
+
+      if (state.cropDrag && state.cropDrag.canvas === cvs) {
+        const { drawX, drawY, drawW, drawH } = computeCanvasDrawRectForSub(cvs, cached, sub);
+        const cx = drawX + Math.min(state.cropDrag.startU, state.cropDrag.curU) * drawW;
+        const cy = drawY + Math.min(state.cropDrag.startV, state.cropDrag.curV) * drawH;
+        const cw = Math.abs(state.cropDrag.curU - state.cropDrag.startU) * drawW;
+        const ch = Math.abs(state.cropDrag.curV - state.cropDrag.startV) * drawH;
+
+        ctx.save();
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.52)';
+        ctx.fillRect(0, 0, cvs.width, cy);
+        ctx.fillRect(0, cy + ch, cvs.width, Math.max(0, cvs.height - (cy + ch)));
+        ctx.fillRect(0, cy, Math.max(0, cx), ch);
+        ctx.fillRect(cx + cw, cy, Math.max(0, cvs.width - (cx + cw)), ch);
+
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.2;
+        ctx.strokeRect(cx, cy, cw, ch);
+
+        // Rule-of-thirds subtle hairlines
+        ctx.strokeStyle = 'rgba(255,255,255,0.38)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(cx + cw / 3, cy);
+        ctx.lineTo(cx + cw / 3, cy + ch);
+        ctx.moveTo(cx + (cw * 2) / 3, cy);
+        ctx.lineTo(cx + (cw * 2) / 3, cy + ch);
+        ctx.moveTo(cx, cy + ch / 3);
+        ctx.lineTo(cx + cw, cy + ch / 3);
+        ctx.moveTo(cx, cy + (ch * 2) / 3);
+        ctx.lineTo(cx + cw, cy + (ch * 2) / 3);
+        ctx.stroke();
+
+        // Bold corner L-brackets
+        const br = Math.min(14, cw * 0.25, ch * 0.25);
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy + br); ctx.lineTo(cx, cy); ctx.lineTo(cx + br, cy);
+        ctx.moveTo(cx + cw - br, cy); ctx.lineTo(cx + cw, cy); ctx.lineTo(cx + cw, cy + br);
+        ctx.moveTo(cx, cy + ch - br); ctx.lineTo(cx, cy + ch); ctx.lineTo(cx + br, cy + ch);
+        ctx.moveTo(cx + cw - br, cy + ch); ctx.lineTo(cx + cw, cy + ch); ctx.lineTo(cx + cw, cy + ch - br);
+        ctx.stroke();
+        ctx.restore();
+      }
     };
 
+    canvasRedrawMap.set(sub.subId, drawCanvas);
     getCachedImage(sub.imageDataUrl, drawCanvas);
     drawCanvas();
 
@@ -2492,31 +2919,107 @@ function renderDraftingStage() {
       }
     });
 
+    // Double-click in SELECT mode on a REGION_BOX -> rename its location label directly!
+    cvs.addEventListener('dblclick', (ev) => {
+      if (state.sheetTool !== 'SELECT') return;
+      ev.stopPropagation();
+      const img = state.imageCache.get(sub.imageDataUrl) || null;
+      const pt = pointerEventToCanvasPointAndUv(ev, cvs, img, sub);
+      const hit = hitTestCanvasAnnotation(pt.px, pt.py, pt.pxScale, cvs, sub, img);
+      if (hit && hit.ann?.type === 'REGION_BOX') {
+        state.selectedAnnot = { subId: sub.subId, idx: hit.idx };
+        drawCanvas();
+        openFloatingLocationPopup(
+          hit.ann,
+          sub,
+          ev.clientX,
+          ev.clientY,
+          () => {
+            scheduleSave();
+            renderAll();
+          },
+          true
+        );
+      }
+    });
+
     cvs.addEventListener('pointerdown', (ev) => {
       if (ev.button !== 0) return;
       ev.stopPropagation();
       closeContextMenus();
 
+      const prevActiveSubId = state.activeSubId;
       const switched = state.activeStepId !== stp.stepId || state.activeSubId !== sub.subId;
       state.activeStepId = stp.stepId;
       state.activeSubId = sub.subId;
       state.selectionFocus = 'PHOTO';
 
+      const img = state.imageCache.get(sub.imageDataUrl) || null;
+      const pt = pointerEventToCanvasPointAndUv(ev, cvs, img, sub);
+      sub.annotations = sub.annotations || [];
+
       if (state.sheetTool === 'SELECT') {
-        const tabChanged = state.rightTab !== 'TOOLS';
         state.rightTab = 'TOOLS';
-        if (switched || tabChanged) renderAll();
+        if (switched) {
+          stageEl.querySelectorAll('.moi-floating-photo').forEach((el) => {
+            el.classList.toggle('active-sub', el === cvs);
+          });
+          stageEl.querySelectorAll('.moi-floating-textbox').forEach((el) => {
+            el.classList.toggle('selected', el.dataset.stepId === stp.stepId);
+          });
+          renderBottomPillBar();
+          renderRightTray();
+          if (prevActiveSubId && prevActiveSubId !== sub.subId) {
+            canvasRedrawMap.get(prevActiveSubId)?.();
+          }
+        } else {
+          renderRightTray();
+        }
+
+        const hit = hitTestCanvasAnnotation(pt.px, pt.py, pt.pxScale, cvs, sub, img);
+        if (hit) {
+          state.selectedAnnot = { subId: sub.subId, idx: hit.idx };
+          state.annotDrag = {
+            canvas: cvs,
+            sub,
+            img,
+            hit,
+            startU: pt.u,
+            startV: pt.v,
+            origAnn: structuredClone(hit.ann),
+            historyPushed: false,
+            mutated: false
+          };
+          cvs.setPointerCapture(ev.pointerId);
+        } else {
+          state.selectedAnnot = null;
+          state.annotDrag = null;
+        }
+        drawCanvas();
         return;
       }
 
       if (switched) {
+        stageEl.querySelectorAll('.moi-floating-photo').forEach((el) => {
+          el.classList.toggle('active-sub', el === cvs);
+        });
         renderBottomPillBar();
         renderRightTray();
       }
 
-      const img = state.imageCache.get(sub.imageDataUrl) || null;
-      const pt = pointerEventToCanvasUv(ev, cvs, img);
-      sub.annotations = sub.annotations || [];
+      if (state.sheetTool === 'CROP') {
+        state.cropDrag = {
+          canvas: cvs,
+          sub,
+          img,
+          startU: pt.u,
+          startV: pt.v,
+          curU: pt.u,
+          curV: pt.v
+        };
+        cvs.setPointerCapture(ev.pointerId);
+        return;
+      }
 
       if (state.sheetTool === 'REGION_BOX') {
         state.dragBox = { canvas: cvs, sub, img, startU: pt.u, startV: pt.v, curU: pt.u, curV: pt.v };
@@ -2525,6 +3028,7 @@ function renderDraftingStage() {
       }
 
       if (state.sheetTool === 'SEQ_PIN') {
+        pushHistorySnapshot();
         const existingSeq = sub.annotations.filter((a) => a.type === 'SEQ_PIN');
         const nextNum = existingSeq.length + 1;
         sub.annotations.push({
@@ -2540,6 +3044,7 @@ function renderDraftingStage() {
       }
 
       if (state.sheetTool === 'LOUPE') {
+        pushHistorySnapshot();
         const lvl = Math.max(1, Math.min(3, state.loupeLevel || 1));
         sub.annotations.push({
           type: 'LOUPE',
@@ -2553,16 +3058,133 @@ function renderDraftingStage() {
     });
 
     cvs.addEventListener('pointermove', (ev) => {
-      if (!state.dragBox || state.dragBox.canvas !== cvs) return;
-      const pt = pointerEventToCanvasUv(ev, cvs, state.dragBox.img);
-      state.dragBox.curU = pt.u;
-      state.dragBox.curV = pt.v;
-      drawCanvas();
+      const img = state.imageCache.get(sub.imageDataUrl) || null;
+
+      // 1. Live pointer drag/resize of existing annotation in SELECT mode
+      if (state.annotDrag && state.annotDrag.canvas === cvs) {
+        const pt = pointerEventToCanvasPointAndUv(ev, cvs, img, sub);
+        const du = pt.u - state.annotDrag.startU;
+        const dv = pt.v - state.annotDrag.startV;
+
+        if (!state.annotDrag.historyPushed && Math.hypot(du, dv) > 0.003) {
+          pushHistorySnapshot();
+          state.annotDrag.historyPushed = true;
+        }
+        if (!state.annotDrag.historyPushed) return;
+
+        state.annotDrag.mutated = true;
+        const ann = sub.annotations[state.annotDrag.hit.idx];
+        const orig = state.annotDrag.origAnn;
+        if (!ann) return;
+
+        const mode = state.annotDrag.hit.mode;
+        if (mode === 'MOVE_BOX') {
+          const w = orig.wPct ?? 0.15;
+          const h = orig.hPct ?? 0.15;
+          ann.xPct = Number(Math.max(0, Math.min(1 - w, (orig.xPct ?? 0.2) + du)).toFixed(4));
+          ann.yPct = Number(Math.max(0, Math.min(1 - h, (orig.yPct ?? 0.2) + dv)).toFixed(4));
+        } else if (mode === 'RESIZE_BOX') {
+          const ox1 = orig.xPct ?? 0.2;
+          const oy1 = orig.yPct ?? 0.2;
+          const ox2 = ox1 + (orig.wPct ?? 0.15);
+          const oy2 = oy1 + (orig.hPct ?? 0.15);
+          const corner = state.annotDrag.hit.corner;
+          const minS = 0.035;
+
+          let nx1 = ox1;
+          let ny1 = oy1;
+          let nx2 = ox2;
+          let ny2 = oy2;
+
+          if (corner.includes('W')) nx1 = Math.max(0, Math.min(ox2 - minS, ox1 + du));
+          if (corner.includes('E')) nx2 = Math.min(1, Math.max(ox1 + minS, ox2 + du));
+          if (corner.includes('N')) ny1 = Math.max(0, Math.min(oy2 - minS, oy1 + dv));
+          if (corner.includes('S')) ny2 = Math.min(1, Math.max(oy1 + minS, oy2 + dv));
+
+          ann.xPct = Number(nx1.toFixed(4));
+          ann.yPct = Number(ny1.toFixed(4));
+          ann.wPct = Number((nx2 - nx1).toFixed(4));
+          ann.hPct = Number((ny2 - ny1).toFixed(4));
+        } else if (mode === 'MOVE_PIN' || mode === 'MOVE_LOUPE_TARGET') {
+          ann.xPct = Number(Math.max(0.01, Math.min(0.99, (orig.xPct ?? 0.5) + du)).toFixed(4));
+          ann.yPct = Number(Math.max(0.01, Math.min(0.99, (orig.yPct ?? 0.5) + dv)).toFixed(4));
+        } else if (mode === 'MOVE_LOUPE_BOX') {
+          ann.boxXPct = Number(
+            Math.max(0.05, Math.min(0.95, state.annotDrag.hit.origBoxU + du)).toFixed(4)
+          );
+          ann.boxYPct = Number(
+            Math.max(0.05, Math.min(0.95, state.annotDrag.hit.origBoxV + dv)).toFixed(4)
+          );
+        }
+
+        drawCanvas();
+        return;
+      }
+
+      // 2. Live Crop selection preview
+      if (state.cropDrag && state.cropDrag.canvas === cvs) {
+        const pt = pointerEventToCanvasPointAndUv(ev, cvs, img, sub);
+        state.cropDrag.curU = pt.u;
+        state.cropDrag.curV = pt.v;
+        drawCanvas();
+        return;
+      }
+
+      // 3. Live Region Box drawing preview
+      if (state.dragBox && state.dragBox.canvas === cvs) {
+        const pt = pointerEventToCanvasPointAndUv(ev, cvs, img, sub);
+        state.dragBox.curU = pt.u;
+        state.dragBox.curV = pt.v;
+        drawCanvas();
+        return;
+      }
+
+      // 4. Hover cursor feedback in SELECT mode
+      if (state.sheetTool === 'SELECT') {
+        const pt = pointerEventToCanvasPointAndUv(ev, cvs, img, sub);
+        const hit = hitTestCanvasAnnotation(pt.px, pt.py, pt.pxScale, cvs, sub, img);
+        cvs.style.cursor = hit ? hit.cursor : 'pointer';
+      } else {
+        cvs.style.cursor = 'crosshair';
+      }
     });
 
     cvs.addEventListener('pointerup', (ev) => {
+      const img = state.imageCache.get(sub.imageDataUrl) || null;
+
+      if (state.annotDrag && state.annotDrag.canvas === cvs) {
+        const didMutate = state.annotDrag.mutated;
+        state.annotDrag = null;
+        if (didMutate) {
+          scheduleSave();
+        }
+        return;
+      }
+
+      if (state.cropDrag && state.cropDrag.canvas === cvs) {
+        const pt = pointerEventToCanvasPointAndUv(ev, cvs, img, sub);
+        const x1 = Math.min(state.cropDrag.startU, pt.u);
+        const y1 = Math.min(state.cropDrag.startV, pt.v);
+        const w = Math.abs(pt.u - state.cropDrag.startU);
+        const h = Math.abs(pt.v - state.cropDrag.startV);
+        state.cropDrag = null;
+
+        if (w >= 0.06 && h >= 0.06) {
+          pushHistorySnapshot();
+          applyCropToSubMedia(sub, { x: x1, y: y1, w, h });
+          resetActiveDrawingTools(true);
+          scheduleSave();
+          renderAll();
+          showToast('✂ Đã cắt gọn ảnh theo vùng chọn');
+        } else {
+          drawCanvas();
+          showToast('Kéo vùng lớn hơn để Crop (Esc: Hủy)');
+        }
+        return;
+      }
+
       if (!state.dragBox || state.dragBox.canvas !== cvs) return;
-      const pt = pointerEventToCanvasUv(ev, cvs, state.dragBox.img);
+      const pt = pointerEventToCanvasPointAndUv(ev, cvs, img, sub);
       const x1 = Math.min(state.dragBox.startU, pt.u);
       const y1 = Math.min(state.dragBox.startV, pt.v);
       let w = Math.abs(pt.u - state.dragBox.startU);
@@ -2572,6 +3194,7 @@ function renderDraftingStage() {
         h = 0.16;
       }
 
+      pushHistorySnapshot();
       const boxAnn = {
         type: 'REGION_BOX',
         xPct: Number(Math.max(0, Math.min(1 - w, x1)).toFixed(4)),
@@ -2582,6 +3205,7 @@ function renderDraftingStage() {
         label: ''
       };
       sub.annotations.push(boxAnn);
+      state.selectedAnnot = { subId: sub.subId, idx: sub.annotations.length - 1 };
       state.dragBox = null;
       drawCanvas();
 
@@ -2669,6 +3293,7 @@ function openLibraryDialog(openerEl = null, focusActionId = null) {
 
 function renderAll() {
   ensureValidSelection();
+  syncUndoRedoButtons();
   renderTopProcessFlow();
   renderLeftAssetPool();
   renderBottomPillBar();
@@ -2711,12 +3336,17 @@ function wireGlobalEvents() {
     }
   });
 
-  // Global Keyboard Shortcuts: ESC cancels tools/menus & Ctrl+C / Ctrl+X / Ctrl+V
+  // Global Keyboard Shortcuts: ESC, R (Rotate 90°), Delete/Backspace (selected mark), Ctrl+Z/Y, Ctrl+C/X/V
   document.addEventListener('keydown', (e) => {
     const tag = document.activeElement?.tagName;
     const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
 
     if (e.key === 'Escape') {
+      const locPop = document.getElementById('sheetLocPopup');
+      if (locPop && !locPop.hidden) {
+        locPop.hidden = true;
+        return;
+      }
       if (!document.getElementById('proDropdownPortal').hidden) {
         closeProDropdown();
         return;
@@ -2726,12 +3356,19 @@ function wireGlobalEvents() {
         settingsPop.hidden = true;
         settingsBtn.classList.remove('active');
       }
-      if (state.dragBox) {
+      if (state.dragBox || state.cropDrag) {
         state.dragBox = null;
+        state.cropDrag = null;
         renderDraftingStage();
       }
       if (state.sheetTool !== 'SELECT') {
         resetActiveDrawingTools(false);
+        renderDraftingStage();
+        return;
+      }
+      if (state.selectedAnnot) {
+        state.selectedAnnot = null;
+        renderDraftingStage();
       }
       return;
     }
@@ -2740,6 +3377,17 @@ function wireGlobalEvents() {
 
     if (e.ctrlKey || e.metaKey) {
       const k = e.key.toLowerCase();
+      if (k === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) performGlobalRedo();
+        else performGlobalUndo();
+        return;
+      }
+      if (k === 'y') {
+        e.preventDefault();
+        performGlobalRedo();
+        return;
+      }
       if (k === 'c' || k === 'x') {
         const isCut = k === 'x';
         if (state.selectionFocus === 'STATION') {
@@ -2764,6 +3412,37 @@ function wireGlobalEvents() {
           pasteClipboardItem(phClip);
         }
       }
+      return;
+    }
+
+    // Press `R` (without modifiers) to rotate the currently selected photo +90° clockwise
+    if (!e.altKey && (e.key === 'r' || e.key === 'R')) {
+      const sub = getActiveSub();
+      if (sub) {
+        e.preventDefault();
+        rotatePhoto90(sub);
+      }
+      return;
+    }
+
+    // Press `Delete` or `Backspace` when a single annotation mark is selected in SELECT pointer mode
+    if ((e.key === 'Delete' || e.key === 'Backspace') && state.selectedAnnot) {
+      const sub = getActiveSub();
+      if (
+        sub &&
+        state.selectedAnnot.subId === sub.subId &&
+        Array.isArray(sub.annotations) &&
+        sub.annotations[state.selectedAnnot.idx]
+      ) {
+        e.preventDefault();
+        pushHistorySnapshot();
+        const [removed] = sub.annotations.splice(state.selectedAnnot.idx, 1);
+        resequenceSubMediaAnnotations(sub, removed);
+        state.selectedAnnot = null;
+        scheduleSave();
+        renderAll();
+        showToast('Đã xóa dấu đã chọn');
+      }
     }
   });
 
@@ -2783,6 +3462,7 @@ function wireGlobalEvents() {
   document.getElementById('btnScrollFlowRight').onclick = () => flowTrack.scrollBy({ left: 180, behavior: 'smooth' });
 
   document.getElementById('btnQuickAddStation').onclick = () => {
+    pushHistorySnapshot();
     const code = generateNextStationCode();
     const st = createStation(code);
     state.project.stations.push(st);
@@ -2791,13 +3471,17 @@ function wireGlobalEvents() {
     state.activeStationId = st.stationId;
     state.activeStepId = null;
     state.activeSubId = null;
+    state.selectedAnnot = null;
     state.selectionFocus = 'STATION';
     scheduleSave();
     renderAll();
     setTimeout(() => flowTrack.scrollTo({ left: flowTrack.scrollWidth, behavior: 'smooth' }), 30);
   };
 
-  // Top-Right Utilities
+  // Top-Right Utilities (Global Undo/Redo, Library, Theme, Settings)
+  document.getElementById('btnGlobalUndo').onclick = () => performGlobalUndo();
+  document.getElementById('btnGlobalRedo').onclick = () => performGlobalRedo();
+  document.getElementById('btnResetPhotoCrop').onclick = () => resetPhotoCrop(getActiveSub());
   document.getElementById('btnOpenLibrary').onclick = (e) => openLibraryDialog(e.currentTarget, null);
   document.getElementById('btnEditThisInLib').onclick = (e) => {
     const sub = getActiveSub();
@@ -2812,6 +3496,7 @@ function wireGlobalEvents() {
   document.getElementById('btnThemeNight').onclick = () => applyTheme('night');
 
   document.getElementById('btnResetLangOrder').onclick = () => {
+    pushHistorySnapshot();
     state.project.meta.langOrder = ['vi', 'en', 'zh'];
     scheduleSave();
     renderMeaneeLangBar();
@@ -2820,6 +3505,7 @@ function wireGlobalEvents() {
   };
 
   const onPpeChange = () => {
+    pushHistorySnapshot('META_PPE_EDIT');
     const m = state.project.meta;
     m.brandText = document.getElementById('cfgBrandText').value;
     m.version = document.getElementById('cfgVer').value || '1';
@@ -2848,6 +3534,7 @@ function wireGlobalEvents() {
   document.getElementById('fileUploadLogo').onchange = async (e) => {
     const f = e.target.files?.[0];
     if (!f) return;
+    pushHistorySnapshot();
     const meta = await readFileAsImageMeta(f);
     state.project.meta.brandLogoDataUrl = meta.imageDataUrl;
     scheduleSave();
@@ -2855,6 +3542,7 @@ function wireGlobalEvents() {
     e.target.value = '';
   };
   document.getElementById('btnClearLogo').onclick = () => {
+    pushHistorySnapshot();
     state.project.meta.brandLogoDataUrl = '';
     scheduleSave();
     renderDraftingStage();
@@ -2862,6 +3550,7 @@ function wireGlobalEvents() {
 
   document.getElementById('btnDemoProject').onclick = async () => {
     settingsPop.hidden = true;
+    pushHistorySnapshot();
     await saveGlobalLibraryFromProject(state.project);
     const demo = buildDemoPthLineProject();
     await applyGlobalLibraryToProject(demo);
@@ -2869,6 +3558,7 @@ function wireGlobalEvents() {
     state.assetPool = [];
     seedAssetPoolFromProjectIfEmpty(demo);
     state.activeStationId = null;
+    state.selectedAnnot = null;
     ensureValidSelection();
     scheduleSave();
     renderAll();
@@ -2876,12 +3566,14 @@ function wireGlobalEvents() {
 
   document.getElementById('btnBlankProject').onclick = async () => {
     settingsPop.hidden = true;
+    pushHistorySnapshot();
     await saveGlobalLibraryFromProject(state.project);
     const st1 = createStation('A1');
     const blank = createProject({ stations: [st1] });
     await applyGlobalLibraryToProject(blank);
     state.project = blank;
     state.activeStationId = st1.stationId;
+    state.selectedAnnot = null;
     ensureValidSelection();
     scheduleSave();
     renderAll();
@@ -2981,6 +3673,7 @@ function wireGlobalEvents() {
       if (alsoPlaceInActiveStation) {
         const station = getActiveStation();
         if (station) {
+          pushHistorySnapshot();
           for (const asset of addedAssets) {
             addImageToStation(
               state.project,
@@ -3192,29 +3885,34 @@ function wireGlobalEvents() {
   // Right Tab 1: Undo/Clear, Params, Manual Text & Manual Structure (Last)
   document.getElementById('btnUndoAnnot').onclick = () => {
     const sub = getActiveSub();
-    if (!sub || !Array.isArray(sub.annotations) || sub.annotations.length === 0) return;
-    const removed = sub.annotations.pop();
-    if (removed?.type === 'REGION_BOX' && removed.label && Array.isArray(sub.params.locations)) {
-      sub.params.locations = sub.params.locations.filter((l) => l !== removed.label);
-      sub.params.qty = Math.max(1, sub.params.locations.length);
+    if (!sub || !Array.isArray(sub.annotations) || sub.annotations.length === 0) {
+      performGlobalUndo();
+      return;
     }
+    pushHistorySnapshot();
+    const removed = sub.annotations.pop();
+    resequenceSubMediaAnnotations(sub, removed);
+    state.selectedAnnot = null;
     scheduleSave();
     renderAll();
   };
 
   document.getElementById('btnClearAnnot').onclick = () => {
     const sub = getActiveSub();
-    if (!sub) return;
+    if (!sub || !sub.annotations?.length) return;
+    pushHistorySnapshot();
     sub.annotations = [];
+    state.selectedAnnot = null;
     scheduleSave();
     renderAll();
   };
 
-  const onParamEdit = () => {
+  const onParamEdit = (ev) => {
     const step = getActiveStep();
     const sub = getActiveSub(step);
     if (!step || !sub) return;
 
+    pushHistorySnapshot(`PARAM_${sub.subId}_${ev?.target?.id || 'inp'}`);
     sub.params.locations = document
       .getElementById('paramLocations')
       .value.split(/[,;]+/)
@@ -3247,9 +3945,10 @@ function wireGlobalEvents() {
     renderRightTray();
   };
 
-  const onManualTextChange = () => {
+  const onManualTextChange = (ev) => {
     const step = getActiveStep();
     if (!step) return;
+    pushHistorySnapshot(`MANTXT_${step.stepId}_${ev?.target?.id || 'ta'}`);
     step.manualTextOverride = {
       vi: document.getElementById('manualVi').value,
       zh: document.getElementById('manualZh').value,
@@ -3266,6 +3965,7 @@ function wireGlobalEvents() {
   document.getElementById('btnResetAutoText').onclick = () => {
     const step = getActiveStep();
     if (!step) return;
+    pushHistorySnapshot();
     step.manualTextOverride = null;
     state.manualDrawerOpen = false;
     scheduleSave();
@@ -3276,7 +3976,9 @@ function wireGlobalEvents() {
   document.getElementById('btnManualMergePrev').onclick = () => {
     const station = getActiveStation();
     const step = getActiveStep(station);
-    if (station && step && mergeStepIntoPrevious(state.project, station.stationId, step.stepId)) {
+    if (!station || !step) return;
+    pushHistorySnapshot();
+    if (mergeStepIntoPrevious(state.project, station.stationId, step.stepId)) {
       ensureValidSelection();
       scheduleSave();
       renderAll();
@@ -3286,7 +3988,9 @@ function wireGlobalEvents() {
     const station = getActiveStation();
     const step = getActiveStep(station);
     const sub = getActiveSub(step);
-    if (station && step && sub && splitSubMediaToNewStep(state.project, station.stationId, step.stepId, sub.subId)) {
+    if (!station || !step || !sub) return;
+    pushHistorySnapshot();
+    if (splitSubMediaToNewStep(state.project, station.stationId, step.stepId, sub.subId)) {
       ensureValidSelection();
       scheduleSave();
       renderAll();
@@ -3297,6 +4001,7 @@ function wireGlobalEvents() {
   document.getElementById('editStHc').onchange = (e) => {
     const station = getActiveStation();
     if (!station) return;
+    pushHistorySnapshot();
     station.hc = Math.max(1, Number(e.target.value) || 1);
     scheduleSave();
     renderAll();
@@ -3304,6 +4009,7 @@ function wireGlobalEvents() {
   document.getElementById('editStCtManual').onchange = (e) => {
     const station = getActiveStation();
     if (!station) return;
+    pushHistorySnapshot();
     const raw = e.target.value.trim();
     station.ctManualSec = raw === '' ? null : Math.max(0, Number(raw) || 0);
     scheduleSave();
@@ -3315,6 +4021,7 @@ function wireGlobalEvents() {
     if (!station) return;
     const idx = state.project.stations.findIndex((s) => s.stationId === station.stationId);
     if (idx > 0) {
+      pushHistorySnapshot();
       const [s] = state.project.stations.splice(idx, 1);
       state.project.stations.splice(idx - 1, 0, s);
       reindexProject(state.project);
@@ -3327,6 +4034,7 @@ function wireGlobalEvents() {
     if (!station) return;
     const idx = state.project.stations.findIndex((s) => s.stationId === station.stationId);
     if (idx >= 0 && idx < state.project.stations.length - 1) {
+      pushHistorySnapshot();
       const [s] = state.project.stations.splice(idx, 1);
       state.project.stations.splice(idx + 1, 0, s);
       reindexProject(state.project);

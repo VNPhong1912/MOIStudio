@@ -20,7 +20,12 @@ import {
   addImageToStation,
   mergeStepIntoPrevious,
   splitSubMediaToNewStep,
-  reindexProject
+  reindexProject,
+  getEffectiveSubDimensions,
+  rotateSubMedia90CW,
+  applyCropToSubMedia,
+  resetSubMediaCrop,
+  resequenceSubMediaAnnotations
 } from '../js/core/schema.js';
 import {
   compileStepContent
@@ -32,7 +37,8 @@ import {
   computeStepCtSec
 } from '../js/core/lineBalance.js';
 import {
-  solveStationPages
+  solveStationPages,
+  solveTextBoxFit
 } from '../js/core/layoutSolver.js';
 import {
   buildDemoPthLineProject
@@ -204,6 +210,113 @@ test('Split P.1.2 back into standalone Step 2 and compile custom label', () => {
   assert.equal(st.steps.length, 2);
   const agg = aggregateStationBomAndTools(st);
   assert.equal(agg.bom[0].partCode, 'GL-01');
+  // Part code GL-01 must NEVER leak into compiled Floating TextBox instructions!
+  const compCustom = compileStepContent(st.steps[0], proj);
+  assert.ok(!compCustom.instructionsByLang.vi.includes('GL-01'));
+});
+
+// 6. Zero Part Codes in Built-in & Demo Operation Text while Preserved in BOM Table
+test('Never print BOM Part Code (partCode) inside operation Floating TextBoxes while keeping BOM aggregation intact', () => {
+  const demo = buildDemoPthLineProject();
+  for (const st of demo.stations) {
+    const bomCodes = aggregateStationBomAndTools(st)
+      .bom.map((b) => b.partCode)
+      .filter(Boolean);
+    for (const stp of st.steps) {
+      const comp = compileStepContent(stp, demo);
+      for (const ln of comp.lines) {
+        for (const code of bomCodes) {
+          assert.ok(!ln.text.includes(code), `Part code ${code} leaked into text: ${ln.text}`);
+        }
+      }
+    }
+  }
+});
+
+// 7. Aspect-Locked Photo Rectangles (VBA LockAspectRatio -> Zero Black Bars)
+test('Lock every Step photo and OK/NG photo strictly to its true aspect ratio on ISO B4 workspace', () => {
+  const st = createStation('ASSY10');
+  const proj = createProject({ stations: [st] });
+
+  // Portrait 3:4 (0.75) + Wide 16:9 (1.7778) merged into Step 1, plus Square 1:1 OK photo
+  const p1 = addImageToStation(proj, st.stationId, { naturalWidth: 900, naturalHeight: 1200 });
+  addImageToStation(
+    proj,
+    st.stationId,
+    { naturalWidth: 1600, naturalHeight: 900 },
+    { targetStepId: p1.step.stepId }
+  );
+  addImageToStation(
+    proj,
+    st.stationId,
+    { naturalWidth: 1000, naturalHeight: 1000 },
+    { targetStepId: p1.step.stepId, role: 'OK_SAMPLE', params: { toolName: '' } }
+  );
+
+  const pg = solveStationPages(st, proj)[0];
+  const r0 = pg.clusters[0].photoRects[0].rect;
+  const r1 = pg.clusters[0].photoRects[1].rect;
+  const rOk = pg.okNgRects[0].rect;
+
+  assert.ok(Math.abs((r0.w * pg.wsAspect) / r0.h - 0.75) < 1e-4);
+  assert.ok(Math.abs((r1.w * pg.wsAspect) / r1.h - 16 / 9) < 1e-4);
+  assert.ok(Math.abs((rOk.w * pg.wsAspect) / rOk.h - 1.0) < 1e-4);
+});
+
+// 8. R-Key 90° Rotation, Non-Destructive Crop, Annotation Coordinate Sync & Pin Resequencing
+test('Rotate +90° (R), non-destructive Crop/Reset, and single-pin delete resequencing preserve %UV alignment', () => {
+  const st = createStation('DIP2');
+  const proj = createProject({ stations: [st] });
+  const { sub } = addImageToStation(proj, st.stationId, { naturalWidth: 1200, naturalHeight: 800 });
+
+  sub.annotations.push(
+    { type: 'REGION_BOX', xPct: 0.2, yPct: 0.1, wPct: 0.3, hPct: 0.2, label: 'CN1' },
+    { type: 'SEQ_PIN', num: 1, xPct: 0.25, yPct: 0.4 },
+    { type: 'SEQ_PIN', num: 2, xPct: 0.5, yPct: 0.5 },
+    { type: 'SEQ_PIN', num: 3, xPct: 0.75, yPct: 0.6 }
+  );
+
+  // 1 rotation (+90° CW) flips 1200x800 (1.5) -> 800x1200 (0.6667)
+  rotateSubMedia90CW(sub);
+  assert.ok(Math.abs(getEffectiveSubDimensions(sub).aspect - 800 / 1200) < 1e-4);
+
+  // 3 more rotations (total 360°) restores original aspect & exact %UV coordinates
+  rotateSubMedia90CW(sub);
+  rotateSubMedia90CW(sub);
+  rotateSubMedia90CW(sub);
+  assert.ok(Math.abs(getEffectiveSubDimensions(sub).aspect - 1.5) < 1e-4);
+  assert.equal(sub.annotations[0].xPct, 0.2);
+  assert.equal(sub.annotations[0].yPct, 0.1);
+  assert.equal(sub.annotations[1].xPct, 0.25);
+
+  // Crop to center 50% width x 50% height -> remaps pin (0.5, 0.5) inside [0.25..0.75] to (0.5, 0.5), then reset restores!
+  assert.equal(applyCropToSubMedia(sub, { x: 0.25, y: 0.25, w: 0.5, h: 0.5 }), true);
+  assert.equal(sub.annotations[2].xPct, 0.5);
+  assert.equal(resetSubMediaCrop(sub), true);
+  assert.equal(sub.transform.crop, null);
+  assert.equal(sub.annotations[2].xPct, 0.5);
+
+  // Delete middle SEQ_PIN (#2) -> remaining pins re-number to 1, 2
+  const [removedPin] = sub.annotations.splice(2, 1);
+  resequenceSubMediaAnnotations(sub, removedPin);
+  const pins = sub.annotations.filter((a) => a.type === 'SEQ_PIN');
+  assert.deepEqual(pins.map((p) => p.num), [1, 2]);
+});
+
+// 9. Anti-Text-Overflow (FitShapeTextToBox)
+test('FitShapeTextToBox keeps short text at 11pt and steps down dense trilingual paragraphs smoothly', () => {
+  const shortFit = solveTextBoxFit([{ text: 'Cắm cáp vào cổng CN1.' }], 320, 65, 11, 7.5);
+  assert.equal(shortFit.fontSizePt, 11);
+  assert.equal(shortFit.tightMargins, false);
+
+  const longLines = [
+    { text: 'Lấy linh kiện tụ hóa phân cực cắm chính xác vào các vị trí EC1, EC2, EC3, EC4, xác nhận đúng chiều vạch trắng cực âm (-) và ấn sát mặt mạch PCB (P.1.1); tiếp tục kiểm tra chân hàn mặt dưới (P.1.2).' },
+    { text: '取有极性电解电容准确插入EC1, EC2, EC3, EC4位置，确认白边朝向负极(-)丝印并贴紧PCB板面（P.1.1）；随后翻转检查背面引脚高度（P.1.2）。' },
+    { text: 'Pick polarized electrolytic capacitor and insert accurately into EC1, EC2, EC3, EC4 verifying white stripe faces negative (-) mark and body sits flush on PCB (P.1.1); inspect bottom leads (P.1.2).' }
+  ];
+  const denseFit = solveTextBoxFit(longLines, 260, 64, 11, 7.5);
+  assert.ok(denseFit.fontSizePt < 11 && denseFit.fontSizePt >= 7.5);
+  assert.equal(denseFit.tightMargins, true);
 });
 
 console.log(`\nALL ${passed} ISO B4 A1:S54 SUITES PASSED CLEANLY!`);

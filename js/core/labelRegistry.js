@@ -79,16 +79,6 @@ export const SYSTEM_VARIABLES = [
     }
   },
   {
-    token: 'partCode',
-    label: 'Mã liệu {partCode}',
-    bindingDesc: 'Liên kết với ô Mã liệu P/N & tự động gom nhóm cộng dồn số lượng bảng BOM',
-    chipInsert: {
-      vi: '[[ ({partCode})]]',
-      zh: '[[ ({partCode})]]',
-      en: '[[ ({partCode})]]'
-    }
-  },
-  {
     token: 'qty',
     label: 'Số lượng {qty}',
     bindingDesc: 'Tự đếm theo số vùng khoanh / điểm chấm ①②③, nhân hệ số C.T. & cộng tổng BOM',
@@ -229,9 +219,9 @@ export const BUILTIN_ACTION_LABELS = [
       hintVi: 'Khoanh vị trí tem Barcode S/N trên bản mạch (nếu có).'
     },
     templates: {
-      vi: 'Lấy bản mạch[[ ({partCode})]] kiểm tra ngoại quan không trầy xước/biến dạng và dùng súng quét mã Barcode[[ tại vị trí {locations}]] lên hệ thống MES',
-      zh: '取基板[[ ({partCode})]]目检外观无刮伤变形，并使用扫码枪扫描[[ {locations} 处]]条码过站',
-      en: 'Pick PCB[[ ({partCode})]], inspect visually for damage, and scan barcode[[ at {locations}]] into MES system'
+      vi: 'Lấy bản mạch kiểm tra ngoại quan không trầy xước/biến dạng và dùng súng quét mã Barcode[[ tại vị trí {locations}]] lên hệ thống MES',
+      zh: '取基板目检外观无刮伤变形，并使用扫码枪扫描[[ {locations} 处]]条码过站',
+      en: 'Pick PCB, inspect visually for damage, and scan barcode[[ at {locations}]] into MES system'
     }
   },
   {
@@ -246,9 +236,9 @@ export const BUILTIN_ACTION_LABELS = [
       hintVi: 'Đánh dấu chốt định vị hoặc chiều đặt bản mạch vào khuôn.'
     },
     templates: {
-      vi: 'Đặt bản mạch[[ ({partCode})]] vào khuôn định vị[[ ({polarityText})]] khớp đúng các chốt dẫn hướng',
-      zh: '将基板[[ ({partCode})]]放入定位治具内[[（{polarityText}）]]，对准导向定位柱平放',
-      en: 'Place PCB[[ ({partCode})]] into carrier fixture[[ ({polarityText})]], aligning properly with guide pins'
+      vi: 'Đặt bản mạch vào khuôn định vị[[ ({polarityText})]] khớp đúng các chốt dẫn hướng',
+      zh: '将基板放入定位治具内[[（{polarityText}）]]，对准导向定位柱平放',
+      en: 'Place PCB into carrier fixture[[ ({polarityText})]], aligning properly with guide pins'
     }
   },
   {
@@ -282,9 +272,9 @@ export const BUILTIN_ACTION_LABELS = [
       hintVi: 'Khoanh vùng cắm trên ảnh PCB và nhập Vị trí (VD: CN1, L2) + Mã liệu.'
     },
     templates: {
-      vi: 'Lấy linh kiện[[ {partName}]][[ ({partCode})]][[ số lượng {qty} pcs]] cắm chính xác vào vị trí[[ {locations}]] trên bản mạch, ấn sát mặt PCB',
-      zh: '取[[{partName}]]元件[[ ({partCode})]][[ {qty}pcs]]准确插入PCB[[ {locations}]]位置，插到底贴紧板面',
-      en: 'Pick[[ {partName}]] component[[ ({partCode})]][[ ({qty} pcs)]] and insert into PCB[[ location {locations}]] flush against board surface'
+      vi: 'Lấy linh kiện[[ {partName}]][[ số lượng {qty} pcs]] cắm chính xác vào vị trí[[ {locations}]] trên bản mạch, ấn sát mặt PCB',
+      zh: '取[[{partName}]]元件[[ {qty}pcs]]准确插入PCB[[ {locations}]]位置，插到底贴紧板面',
+      en: 'Pick[[ {partName}]] component[[ ({qty} pcs)]] and insert into PCB[[ location {locations}]] flush against board surface'
     }
   },
   {
@@ -299,9 +289,9 @@ export const BUILTIN_ACTION_LABELS = [
       hintVi: 'Khoanh vùng cắm trên PCB -> Điền Vị trí (VD: EC1, D2), Mã liệu và Chiều cực tính (+/-).'
     },
     templates: {
-      vi: 'Lấy linh kiện[[ {partName}]][[ ({partCode})]][[ ({qty} pcs)]] cắm vào vị trí[[ {locations}]], xác nhận đúng chiều phân cực[[ ({polarityText})]] và ấn sát mặt bản',
-      zh: '取[[{partName}]]元件[[ ({partCode})]][[ ({qty}pcs)]]插入[[ {locations}]]位置，确认极性正确[[（{polarityText}）]]并贴紧板面',
-      en: 'Pick[[ {partName}]] component[[ ({partCode})]][[ ({qty} pcs)]] and insert at[[ {locations}]], verifying correct polarity[[ ({polarityText})]] and flush seating'
+      vi: 'Lấy linh kiện[[ {partName}]][[ ({qty} pcs)]] cắm vào vị trí[[ {locations}]], xác nhận đúng chiều phân cực[[ ({polarityText})]] và ấn sát mặt bản',
+      zh: '取[[{partName}]]元件[[ ({qty}pcs)]]插入[[ {locations}]]位置，确认极性正确[[（{polarityText}）]]并贴紧板面',
+      en: 'Pick[[ {partName}]] component[[ ({qty} pcs)]] and insert at[[ {locations}]], verifying correct polarity[[ ({polarityText})]] and flush seating'
     }
   },
   {
@@ -405,9 +395,9 @@ export const BUILTIN_ACTION_LABELS = [
       hintVi: 'Khoanh chân hàn cần bổ sung thiếc; điền mã dây thiếc (nếu có) và nhiệt độ mỏ hàn.'
     },
     templates: {
-      vi: 'Dùng mỏ hàn[[ ({toolSpec})]] và dây thiếc[[ {partName}]][[ ({partCode})]] bổ hàn mối lỗi tại[[ {locations}]], sau đó vệ sinh sạch xỉ thiếc dư',
-      zh: '使用恒温烙铁[[（{toolSpec}）]]及锡丝[[{partName}]][[ ({partCode})]]对[[ {locations}]]焊点进行补焊，并清理残留锡渣',
-      en: 'Use temperature-controlled soldering iron[[ ({toolSpec})]] with solder wire[[ {partName}]][[ ({partCode})]] to touch up[[ {locations}]], then clean excess dross'
+      vi: 'Dùng mỏ hàn[[ ({toolSpec})]] và dây thiếc[[ {partName}]] bổ hàn mối lỗi tại[[ {locations}]], sau đó vệ sinh sạch xỉ thiếc dư',
+      zh: '使用恒温烙铁[[（{toolSpec}）]]及锡丝[[{partName}]]对[[ {locations}]]焊点进行补焊，并清理残留锡渣',
+      en: 'Use temperature-controlled soldering iron[[ ({toolSpec})]] with solder wire[[ {partName}]] to touch up[[ {locations}]], then clean excess dross'
     }
   },
 
@@ -424,9 +414,9 @@ export const BUILTIN_ACTION_LABELS = [
       hintVi: 'Khoanh điểm nhận diện mã vật tư / ngoại quan bề mặt cần kiểm trước khi lắp.'
     },
     templates: {
-      vi: 'Lấy và kiểm tra ngoại quan[[ {partName}]][[ ({partCode})]][[ ({qty} pcs)]] đảm bảo đúng mã liệu, không trầy xước, nứt vỡ hay biến dạng',
-      zh: '取物料[[{partName}]][[ ({partCode})]][[ ({qty}pcs)]]确认料号正确，目检外观无刮伤、裂纹或变形异物',
-      en: 'Pick and inspect[[ {partName}]][[ ({partCode})]][[ ({qty} pcs)]] to verify correct P/N and ensure surface is free of scratches, cracks, or deformation'
+      vi: 'Lấy và kiểm tra ngoại quan[[ {partName}]][[ ({qty} pcs)]] đảm bảo đúng mã liệu, không trầy xước, nứt vỡ hay biến dạng',
+      zh: '取物料[[{partName}]][[ ({qty}pcs)]]确认料号正确，目检外观无刮伤、裂纹或变形异物',
+      en: 'Pick and inspect[[ {partName}]][[ ({qty} pcs)]] to verify correct P/N and ensure surface is free of scratches, cracks, or deformation'
     }
   },
   {
@@ -441,9 +431,9 @@ export const BUILTIN_ACTION_LABELS = [
       hintVi: 'Đánh dấu hướng đặt chi tiết vào lòng khuôn / Jig định vị.'
     },
     templates: {
-      vi: 'Đặt[[ {partName}]][[ ({partCode})]] ngay ngắn vào lòng khuôn định vị[[ ({polarityText})]], kiểm tra nằm khít không kênh lệch',
-      zh: '将[[{partName}]][[ ({partCode})]]平稳放入组装治具定位槽内[[（{polarityText}）]]，确认贴合到位无翘起',
-      en: 'Place[[ {partName}]][[ ({partCode})]] squarely into assembly jig cavity[[ ({polarityText})]] and confirm stable seating'
+      vi: 'Đặt[[ {partName}]] ngay ngắn vào lòng khuôn định vị[[ ({polarityText})]], kiểm tra nằm khít không kênh lệch',
+      zh: '将[[{partName}]]平稳放入组装治具定位槽内[[（{polarityText}）]]，确认贴合到位无翘起',
+      en: 'Place[[ {partName}]] squarely into assembly jig cavity[[ ({polarityText})]] and confirm stable seating'
     }
   },
   {
@@ -458,9 +448,9 @@ export const BUILTIN_ACTION_LABELS = [
       hintVi: 'Khoanh vị trí lắp chi tiết X, Y, Z và nhập Mã liệu / Số lượng.'
     },
     templates: {
-      vi: 'Lắp[[ {partName}]][[ ({partCode})]][[ ({qty} pcs)]] vào vị trí[[ {locations}]][[ ({polarityText})]] cho khớp hết các ngàm định vị',
-      zh: '将[[{partName}]][[ ({partCode})]][[ ({qty}pcs)]]组装至[[ {locations}]]位置[[（{polarityText}）]]，按压使定位卡扣完全扣合',
-      en: 'Assemble[[ {partName}]][[ ({partCode})]][[ ({qty} pcs)]] onto[[ {locations}]][[ ({polarityText})]] until alignment tabs engage fully'
+      vi: 'Lắp[[ {partName}]][[ ({qty} pcs)]] vào vị trí[[ {locations}]][[ ({polarityText})]] cho khớp hết các ngàm định vị',
+      zh: '将[[{partName}]][[ ({qty}pcs)]]组装至[[ {locations}]]位置[[（{polarityText}）]]，按压使定位卡扣完全扣合',
+      en: 'Assemble[[ {partName}]][[ ({qty} pcs)]] onto[[ {locations}]][[ ({polarityText})]] until alignment tabs engage fully'
     }
   },
   {
@@ -475,9 +465,9 @@ export const BUILTIN_ACTION_LABELS = [
       hintVi: 'Click chấm ①, ②, ③ lên từng lỗ vít trên ảnh (hệ thống tự đếm số ốc Qty) và nhập Lực siết.'
     },
     templates: {
-      vi: 'Dùng[[ {toolName}]] bắn chặt[[ {qty}]] vít[[ {partName}]][[ ({partCode})]] theo đúng thứ tự[[ {locations}]][[ (Lực siết: {toolSpec})]]',
-      zh: '使用[[{toolName}]]按[[ {locations}]]顺序锁紧[[ {qty} 颗]][[{partName}]]螺丝[[ ({partCode})]][[（扭力：{toolSpec}）]]',
-      en: 'Use[[ {toolName}]] to fasten[[ {qty}]] screws[[ {partName}]][[ ({partCode})]] following sequence[[ {locations}]][[ (Torque: {toolSpec})]]'
+      vi: 'Dùng[[ {toolName}]] bắn chặt[[ {qty}]] vít[[ {partName}]] theo đúng thứ tự[[ {locations}]][[ (Lực siết: {toolSpec})]]',
+      zh: '使用[[{toolName}]]按[[ {locations}]]顺序锁紧[[ {qty} 颗]][[{partName}]]螺丝[[（扭力：{toolSpec}）]]',
+      en: 'Use[[ {toolName}]] to fasten[[ {qty}]] screws[[ {partName}]] following sequence[[ {locations}]][[ (Torque: {toolSpec})]]'
     }
   },
   {
@@ -492,9 +482,9 @@ export const BUILTIN_ACTION_LABELS = [
       hintVi: 'Khoanh cổng Connector / lẫy khóa FPC hoặc rãnh luồn dây.'
     },
     templates: {
-      vi: 'Cắm đầu cáp[[ {partName}]][[ ({partCode})]] vào cổng[[ {locations}]] kịch vạch chuẩn, gạt khóa chặt lẫy và cài dây gọn vào rãnh dẫn',
-      zh: '将[[{partName}]]排线[[ ({partCode})]]插接至[[ {locations}]]连接器到位并扣紧锁扣，按走线槽整理固定线材',
-      en: 'Connect[[ {partName}]] cable[[ ({partCode})]] fully into[[ {locations}]] connector, lock retaining latch, and route wire neatly in guide channel'
+      vi: 'Cắm đầu cáp[[ {partName}]] vào cổng[[ {locations}]] kịch vạch chuẩn, gạt khóa chặt lẫy và cài dây gọn vào rãnh dẫn',
+      zh: '将[[{partName}]]排线插接至[[ {locations}]]连接器到位并扣紧锁扣，按走线槽整理固定线材',
+      en: 'Connect[[ {partName}]] cable fully into[[ {locations}]] connector, lock retaining latch, and route wire neatly in guide channel'
     }
   },
   {
@@ -509,9 +499,9 @@ export const BUILTIN_ACTION_LABELS = [
       hintVi: 'Khoanh khung vị trí dán tem / Foam và nhập Mã liệu.'
     },
     templates: {
-      vi: 'Bóc[[ {partName}]][[ ({partCode})]][[ ({qty} pcs)]] dán ngay ngắn vào khung định vị[[ {locations}]][[ ({polarityText})]], miết phẳng đều bề mặt',
-      zh: '撕取[[{partName}]][[ ({partCode})]][[ ({qty}pcs)]]对准[[ {locations}]]定位框端正粘贴[[（{polarityText}）]]并按压抚平',
-      en: 'Peel[[ {partName}]][[ ({partCode})]][[ ({qty} pcs)]] and apply squarely inside[[ {locations}]] alignment frame[[ ({polarityText})]], pressing flat'
+      vi: 'Bóc[[ {partName}]][[ ({qty} pcs)]] dán ngay ngắn vào khung định vị[[ {locations}]][[ ({polarityText})]], miết phẳng đều bề mặt',
+      zh: '撕取[[{partName}]][[ ({qty}pcs)]]对准[[ {locations}]]定位框端正粘贴[[（{polarityText}）]]并按压抚平',
+      en: 'Peel[[ {partName}]][[ ({qty} pcs)]] and apply squarely inside[[ {locations}]] alignment frame[[ ({polarityText})]], pressing flat'
     }
   },
 
@@ -581,9 +571,9 @@ export const BUILTIN_ACTION_LABELS = [
       hintVi: 'Điền Mã liệu túi ESD / khay nhựa và chiều xếp sản phẩm vào khay.'
     },
     templates: {
-      vi: 'Cho sản phẩm vào[[ {partName}]][[ ({partCode})]][[ ({qty} pcs)]] đúng chiều quy định[[ ({polarityText})]], xếp gọn vào khay bảo vệ',
-      zh: '将良品装入[[{partName}]][[ ({partCode})]][[ ({qty}pcs)]][[（{polarityText}）]]，按规定方向整齐摆入包装托盘内',
-      en: 'Place OK unit into[[ {partName}]][[ ({partCode})]][[ ({qty} pcs)]][[ ({polarityText})]] and arrange neatly in protective tray'
+      vi: 'Cho sản phẩm vào[[ {partName}]][[ ({qty} pcs)]] đúng chiều quy định[[ ({polarityText})]], xếp gọn vào khay bảo vệ',
+      zh: '将良品装入[[{partName}]][[ ({qty}pcs)]][[（{polarityText}）]]，按规定方向整齐摆入包装托盘内',
+      en: 'Place OK unit into[[ {partName}]][[ ({qty} pcs)]][[ ({polarityText})]] and arrange neatly in protective tray'
     }
   },
   {
@@ -598,9 +588,9 @@ export const BUILTIN_ACTION_LABELS = [
       hintVi: 'Khoanh góc dán tem thùng ngoài (Carton Label) và điền mã thùng / băng keo.'
     },
     templates: {
-      vi: 'Kiểm đủ số lượng trong thùng[[ {partName}]][[ ({partCode})]], dán kín băng keo chữ H, dán tem Carton[[ tại góc {locations}]] và quét đối chiếu hệ thống',
-      zh: '核对装箱数量无误后使用[[{partName}]][[ ({partCode})]]工字封箱，于[[ {locations}]]处端正粘贴外箱标签并扫码核对',
-      en: 'Verify full carton quantity[[ in {partName}]][[ ({partCode})]], H-seal carton, apply outer carton label[[ at {locations}]], and scan to confirm'
+      vi: 'Kiểm đủ số lượng trong thùng[[ {partName}]], dán kín băng keo chữ H, dán tem Carton[[ tại góc {locations}]] và quét đối chiếu hệ thống',
+      zh: '核对装箱数量无误后使用[[{partName}]]工字封箱，于[[ {locations}]]处端正粘贴外箱标签并扫码核对',
+      en: 'Verify full carton quantity[[ in {partName}]], H-seal carton, apply outer carton label[[ at {locations}]], and scan to confirm'
     }
   }
 ];
