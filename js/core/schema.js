@@ -37,6 +37,110 @@ export function isOkNgRole(role) {
   return role === 'OK_SAMPLE' || role === 'NG_SAMPLE';
 }
 
+export const PAPER_FORMAT_PRESETS = Object.freeze({
+  ISO_B4: {
+    id: 'ISO_B4',
+    label: 'ISO B4 (353 × 250 mm)',
+    paperWidthMm: 353,
+    paperHeightMm: 250,
+    contentWidthMm: 305,
+    contentHeightMm: 216,
+    excelPaperCode: 42
+  },
+  JIS_B4: {
+    id: 'JIS_B4',
+    label: 'JIS B4 (364 × 257 mm)',
+    paperWidthMm: 364,
+    paperHeightMm: 257,
+    contentWidthMm: 316,
+    contentHeightMm: 223,
+    excelPaperCode: 13
+  },
+  A3: {
+    id: 'A3',
+    label: 'A3 Ngang (420 × 297 mm)',
+    paperWidthMm: 420,
+    paperHeightMm: 297,
+    contentWidthMm: 368,
+    contentHeightMm: 260,
+    excelPaperCode: 8
+  },
+  A4: {
+    id: 'A4',
+    label: 'A4 Ngang (297 × 210 mm)',
+    paperWidthMm: 297,
+    paperHeightMm: 210,
+    contentWidthMm: 258,
+    contentHeightMm: 182,
+    excelPaperCode: 9
+  },
+  CUSTOM: {
+    id: 'CUSTOM',
+    label: 'Tùy chỉnh (Nhập mm)',
+    paperWidthMm: 353,
+    paperHeightMm: 250,
+    contentWidthMm: 305,
+    contentHeightMm: 216,
+    excelPaperCode: 42
+  }
+});
+
+/**
+ * Normalize user-configurable Page & Print Format (`meta.printFormat`) so both Excel `.xlsx`
+ * and Browser `Ctrl+P` respect exact user-entered paper & printable frame dimensions in `mm`.
+ */
+export function resolvePrintFormat(metaOrFormat = null) {
+  const raw =
+    metaOrFormat && metaOrFormat.printFormat
+      ? metaOrFormat.printFormat
+      : metaOrFormat || {};
+  const preset = PAPER_FORMAT_PRESETS[raw.presetId] || PAPER_FORMAT_PRESETS.ISO_B4;
+
+  const rawPW = Math.max(90, Math.min(1000, Number(raw.paperWidthMm) || preset.paperWidthMm));
+  const rawPH = Math.max(90, Math.min(1000, Number(raw.paperHeightMm) || preset.paperHeightMm));
+  // MOI A1:S55 is always Landscape: accept either "250 × 353" or "353 × 250" seamlessly
+  const paperWidthMm = Math.max(rawPW, rawPH);
+  const paperHeightMm = Math.min(rawPW, rawPH);
+  const marginMm = Math.max(0, Math.min(40, Number.isFinite(Number(raw.marginMm)) ? Number(raw.marginMm) : 0));
+
+  const maxFrameW = Math.max(80, paperWidthMm - marginMm * 2);
+  const maxFrameH = Math.max(60, paperHeightMm - marginMm * 2);
+  const rawCW = Number(raw.contentWidthMm) || preset.contentWidthMm;
+  const rawCH = Number(raw.contentHeightMm) || preset.contentHeightMm;
+  const contentWidthMm = Math.max(80, Math.min(maxFrameW, Math.max(rawCW, rawCH)));
+  const contentHeightMm = Math.max(60, Math.min(maxFrameH, Math.min(rawCW, rawCH)));
+
+  const excelPaperCode = Number(raw.excelPaperCode) || preset.excelPaperCode || 42;
+  const scalingMode = raw.scalingMode === 'FIT_ONE_PAGE' ? 'FIT_ONE_PAGE' : 'NO_SCALING';
+  const centerHoriz = raw.centerHoriz !== false;
+  const centerVert = raw.centerVert !== false;
+
+  // Convert physical mm to typography points (1 inch = 25.4 mm = 72 pt) and Excel column width units
+  const totalWidthPt = Number(((contentWidthMm / 25.4) * 72).toFixed(2));
+  const totalHeightPt = Number(((contentHeightMm / 25.4) * 72).toFixed(2));
+  const colWidthPt = Number((totalWidthPt / 19).toFixed(3));
+  // OpenXML col width in MDW=7 character units at 96 DPI (1pt = 4/3 px)
+  const colPx96 = colWidthPt / 0.75;
+  const colWidthChars = Number(Math.max(4.5, colPx96 / 7).toFixed(4));
+
+  return {
+    presetId: PAPER_FORMAT_PRESETS[raw.presetId] ? raw.presetId : 'ISO_B4',
+    paperWidthMm,
+    paperHeightMm,
+    contentWidthMm,
+    contentHeightMm,
+    marginMm,
+    excelPaperCode,
+    scalingMode,
+    centerHoriz,
+    centerVert,
+    totalWidthPt,
+    totalHeightPt,
+    colWidthPt,
+    colWidthChars
+  };
+}
+
 export function createProject(overrides = {}) {
   const today = new Date().toISOString().slice(0, 10).replace(/-/g, '/');
   const project = {
@@ -50,6 +154,19 @@ export function createProject(overrides = {}) {
       langMode: 'VI_EN_ZH',
       langOrder: ['vi', 'en', 'zh'],
       pageSize: 'ISO_B4_LANDSCAPE', // 250 x 353 mm (353mm wide x 250mm high)
+      printFormat: {
+        presetId: 'ISO_B4',
+        paperWidthMm: 353,
+        paperHeightMm: 250,
+        contentWidthMm: 305,
+        contentHeightMm: 216,
+        marginMm: 0,
+        excelPaperCode: 42,
+        scalingMode: 'NO_SCALING',
+        centerHoriz: true,
+        centerVert: true,
+        ...(overrides.meta?.printFormat || {})
+      },
       fontFamily: 'Times New Roman',
       fontSizePt: 11,
       brandText: 'LITEON®',

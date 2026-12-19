@@ -1,44 +1,42 @@
 /**
  * layoutSolver.js
- * Deterministic Sequential Invariant-Slot Layout Solver for ISO B4 Landscape (250 x 353 mm -> 353mm wide x 250mm high)
- * calibrated for 1-Page Edge-to-Edge Printing at `No Scaling (100%)`, `Margins = 0`, `Center Horizontally & Vertically`:
+ * Deterministic Sequential Invariant-Slot Layout Solver for Configurable MOI Page Formats (default ISO B4 353 x 250 mm):
  *
- * Spatial Layout Rules:
- * 1. Sequential Left-to-Right 1..10 Grid (`MAX_COLS_PER_ROW = 5`, `MAX_CELLS_PER_PAGE = 10`):
- *    - `1..5` slots: 1 single horizontal row (`numRows = 1`), maximized photo height + compact tight-fitted TextBoxes
- *      (4 photos stay in 1 crisp horizontal row `1 -> 2 -> 3 -> 4` instead of tiny 2x2 boxes with bloated TextBoxes!).
- *    - `6..10` slots: 2 rows x 5 fixed columns — Row 1 holds slots `1..5` left-to-right; Row 2 holds slots `6..10`
- *      strictly left-to-right starting from Column 1 (`col 0`).
- * 2. Photo Slot Invariance:
- *    - Grouping (`nhóm lvl`) or splitting Steps NEVER resizes or deforms any photo (`0%` delta) — it ONLY spans the
- *      `Floating TextBox` beneath the grouped slots!
- * 3. `OK/NG` Pure Photo Slot (`w = slotW, h = imgH`, up to 4 mini-photos per slot, zero standalone TextBox):
- *    - Standalone `OK/NG` photos consolidate into a pure photo slot (`h = imgH`) with NO TextBox underneath.
- *    - When `OK/NG` is dragged/grouped into a main Step (`step` has both `mainSubs` and `okNgSubs`), its 4-up `OK/NG`
- *      photo slot sits immediately next to that Step's main photo(s), and the main Step's `Floating TextBox` stretches
- *      underneath BOTH the main photo(s) AND the `OK/NG` photo slot!
+ * Key Fixes & Guarantees:
+ * 1. Word-Aware Greedy Line-Wrap Measurement (`measureWrappedTextHeightPt`):
+ *    - Tokenizes Vietnamese/English words as unbreakable units and CJK characters individually, eliminating
+ *      narrow-column wrap underestimation that previously clipped lines inside TextBoxes.
+ * 2. Zero Wasted Space & Zero Clipped TextBoxes:
+ *    - On 1-Row layouts (`1..5` slots): allocates balanced large photo height (`imgH`) and dynamically expands
+ *      `Floating TextBox` height downward into the available workspace below to fit 100% of wrapped lines comfortably
+ *      (never leaving a huge blank page gap while text inside the box is clipped!).
+ *    - On 2-Row layouts (`6..10` slots): adapts each row's photo/text split to that row's text density and gives
+ *      every TextBox the full vertical height of its row's text band (`rowH - rowImgH - innerGap`) + smooth font step-down.
+ * 3. Sequential `1..5` (1 Row) & `6..10` (2 Rows, Left-to-Right) + `OK/NG` Pure Photo Slot (`h = imgH`) & Main-Step Grouping:
+ *    - Respects user-entered `project.meta.printFormat` (`paperWidthMm`, `paperHeightMm`, `contentWidthMm`, `contentHeightMm`).
  */
 
 import { compileStepContent } from './clauseCompiler.js';
 import { aggregateStationBomAndTools } from './bomAggregator.js';
 import { computeStationMetrics } from './lineBalance.js';
-import { isOkNgRole } from './schema.js';
+import { isOkNgRole, resolvePrintFormat } from './schema.js';
 import { resolveActiveLangOrder } from './labelRegistry.js';
 
 export const MAX_CELLS_PER_PAGE = 10;
 export const MAX_COLS_PER_ROW = 5;
 export const MAX_OK_NG_PER_CELL = 4;
 
-// Calibrated Single-Page ISO B4 (353 x 250 mm = 1000.6pt x 708.7pt) Physical Constants for 100% No-Scaling Edge-to-Edge Print:
-// 19 cols * 50.25pt (67px @ 96DPI, width="9.5703125") = 954.75pt (336.8mm wide -> ~8mm from paper edge, >95% fill!)
-// Rows 1..2 (35pt) + Rows 3..6 (60pt) + Body Rows 7..54 (561.6pt) + Row 55 (18pt) = 674.6pt (238.0mm tall -> ~6mm from paper edge!)
-// Aspect: 336.8 / 238.0 = 1.415 ~ 353 / 250, guaranteed 1 single edge-to-edge centered B4 page at No Scaling & Margins=0!
-export const EXCEL_COL_WIDTH_CHARS = 9.5703125;
-export const EXCEL_COL_WIDTH_PT = 50.25;
+// Default calibrated constants (dynamically overridden per-project via `resolvePrintFormat(project.meta)`)
+export const EXCEL_COL_WIDTH_CHARS = 8.6673;
+export const EXCEL_COL_WIDTH_PT = 45.504;
 export const EXCEL_WS_WIDTH_PT = 19 * EXCEL_COL_WIDTH_PT;
-export const EXCEL_TBL_ROW_HT_PT = 14.4;
-export const EXCEL_BODY_BUDGET_PT = 561.6;
-export const EXCEL_WS_ROW_HT_PT = 11.7;
+export const EXCEL_HEADER_BANNER_ROW_HT_PT = 16.5; // Rows 1..2 -> 33pt
+export const EXCEL_HEADER_META_ROW_HT_PT = 14.0;   // Rows 3..6 -> 56pt
+export const EXCEL_FOOTER_SIGN_ROW_HT_PT = 17.0;   // Row 55    -> 17pt (Total fixed = 106pt)
+export const EXCEL_FIXED_CHROME_HT_PT = 106.0;
+export const EXCEL_TBL_ROW_HT_PT = 13.8;
+export const EXCEL_BODY_BUDGET_PT = 506.3;
+export const EXCEL_WS_ROW_HT_PT = 10.55;
 
 export const PAGE_PRESETS = {
   ISO_B4_LANDSCAPE: {
@@ -57,53 +55,103 @@ export const PAGE_PRESETS = {
   }
 };
 
-const CJK_CHAR_RE = /[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/;
+const CJK_SINGLE_RE = /[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/;
+const TOKEN_SPLIT_RE = /[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]|[^\s\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]+|\s+/g;
 const UPPER_LATIN_RE = /[A-Z]/;
-const NARROW_CHAR_RE = /[.,;:!|iIl1()[\]\s'-]/;
+const NARROW_CHAR_RE = /[.,;:!|iIl1()[\]'-]/;
 
 /**
- * Estimate physical text width in points for Times New Roman at `fontSizePt`.
+ * Estimate physical width in points of a single word or character at `fontSizePt` in Times New Roman
+ * (with conservative safety headroom for Vietnamese diacritics & CJK glyphs).
  */
 export function estimateTimesNewRomanLineWidthPt(text = '', fontSizePt = 11) {
   let widthEm = 0;
-  let hasLatin = false;
   for (const ch of String(text || '')) {
-    if (CJK_CHAR_RE.test(ch)) {
-      widthEm += 1.02;
+    if (CJK_SINGLE_RE.test(ch)) {
+      widthEm += 1.08;
+    } else if (ch === ' ') {
+      widthEm += 0.30;
+    } else if (NARROW_CHAR_RE.test(ch)) {
+      widthEm += 0.34;
+    } else if (UPPER_LATIN_RE.test(ch)) {
+      widthEm += 0.68;
     } else {
-      hasLatin = true;
-      if (NARROW_CHAR_RE.test(ch)) widthEm += 0.31;
-      else if (UPPER_LATIN_RE.test(ch)) widthEm += 0.64;
-      else widthEm += 0.52;
+      widthEm += 0.56;
     }
   }
-  const wrapSafety = hasLatin ? 1.07 : 1.02;
-  return widthEm * fontSizePt * wrapSafety;
+  return widthEm * fontSizePt * 1.06;
 }
 
 /**
- * Measure total wrapped line count and required vertical height (in points) for `lines` inside `innerWidthPt`.
+ * Word-aware greedy line-wrap simulator:
+ * Wraps whole Vietnamese/English words cleanly onto the next line when `curLineW + wordW > innerWidthPt`,
+ * accurately predicting visual wrapped lines even inside narrow 4- or 5-column TextBoxes!
  */
 export function measureWrappedTextHeightPt(lines = [], innerWidthPt = 240, fontSizePt = 11) {
-  const safeW = Math.max(44, innerWidthPt);
+  const safeW = Math.max(42, innerWidthPt);
   const activeLines = lines && lines.length > 0 ? lines : [{ text: '' }];
+  const spaceW = 0.31 * fontSizePt;
   let totalVisualLines = 0;
 
   for (const ln of activeLines) {
     const raw = String(ln?.text || '');
     const segments = raw.split('\n');
+
     for (const seg of segments) {
-      if (!seg.trim()) {
+      const trimmed = seg.trim();
+      if (!trimmed) {
         totalVisualLines += 1;
-      } else {
-        const wPt = estimateTimesNewRomanLineWidthPt(seg, fontSizePt);
-        totalVisualLines += Math.max(1, Math.ceil(wPt / safeW));
+        continue;
       }
+
+      const tokens = trimmed.match(TOKEN_SPLIT_RE) || [trimmed];
+      let lineCountForSeg = 1;
+      let curW = 0;
+      let pendingSpace = 0;
+
+      for (const tok of tokens) {
+        if (/^\s+$/.test(tok)) {
+          if (curW > 0) pendingSpace = spaceW;
+          continue;
+        }
+
+        const tokW = CJK_SINGLE_RE.test(tok)
+          ? 1.08 * fontSizePt
+          : estimateTimesNewRomanLineWidthPt(tok, fontSizePt);
+
+        if (curW === 0) {
+          if (tokW <= safeW) {
+            curW = tokW;
+          } else {
+            const extraWraps = Math.floor(tokW / safeW);
+            lineCountForSeg += extraWraps;
+            curW = tokW - extraWraps * safeW;
+          }
+          pendingSpace = 0;
+        } else if (curW + pendingSpace + tokW <= safeW) {
+          curW += pendingSpace + tokW;
+          pendingSpace = 0;
+        } else {
+          // Wrap entire word / CJK glyph onto next line
+          lineCountForSeg += 1;
+          pendingSpace = 0;
+          if (tokW <= safeW) {
+            curW = tokW;
+          } else {
+            const extraWraps = Math.floor(tokW / safeW);
+            lineCountForSeg += extraWraps;
+            curW = tokW - extraWraps * safeW;
+          }
+        }
+      }
+
+      totalVisualLines += lineCountForSeg;
     }
   }
 
-  const lineHeightPt = fontSizePt * 1.29;
-  const paraGapPt = Math.max(0, activeLines.length - 1) * 1.4;
+  // Realistic vertical line stride covering Vietnamese double diacritics + CJK glyph height in Web & Excel
+  const lineHeightPt = fontSizePt * 1.42;
+  const paraGapPt = Math.max(0, activeLines.length - 1) * 2.8;
   return {
     totalVisualLines,
     neededInnerHeightPt: totalVisualLines * lineHeightPt + paraGapPt
@@ -113,21 +161,21 @@ export function measureWrappedTextHeightPt(lines = [], innerWidthPt = 240, fontS
 /**
  * Anti-overflow TextBox fit (`FitShapeTextToBox` equivalent):
  * Tries 11pt with normal margins first; if needed, tightens margins and smoothly steps font down
- * by 0.5pt increments down to 7.5pt so text never clips or overflows inside its Floating TextBox.
+ * by 0.5pt increments down to 7.0pt so text never clips or overflows inside its Floating TextBox.
  */
-export function solveTextBoxFit(lines, boxWidthPt, boxHeightPt, baseFontPt = 11, minFontPt = 7.5) {
+export function solveTextBoxFit(lines, boxWidthPt, boxHeightPt, baseFontPt = 11, minFontPt = 7.0) {
   if (!lines || lines.length === 0) {
     return { fontSizePt: baseFontPt, tightMargins: false, wrappedLines: 0, overflowed: false };
   }
 
-  const normalLR = 4.5;
-  const normalTB = 2.8;
-  const tightLR = 2.4;
-  const tightTB = 1.5;
+  const normalLR = 5.0;
+  const normalTB = 3.6;
+  const tightLR = 2.8;
+  const tightTB = 1.8;
 
   const availNormalH = Math.max(10, boxHeightPt - normalTB * 2);
   const mNormal = measureWrappedTextHeightPt(lines, boxWidthPt - normalLR * 2, baseFontPt);
-  if (mNormal.neededInnerHeightPt <= availNormalH + 0.5) {
+  if (mNormal.neededInnerHeightPt <= availNormalH) {
     return {
       fontSizePt: baseFontPt,
       tightMargins: false,
@@ -137,7 +185,7 @@ export function solveTextBoxFit(lines, boxWidthPt, boxHeightPt, baseFontPt = 11,
   }
 
   const availTightH = Math.max(10, boxHeightPt - tightTB * 2);
-  const innerTightW = Math.max(40, boxWidthPt - tightLR * 2);
+  const innerTightW = Math.max(38, boxWidthPt - tightLR * 2);
 
   let chosenSz = minFontPt;
   let chosenLines = mNormal.totalVisualLines;
@@ -147,7 +195,7 @@ export function solveTextBoxFit(lines, boxWidthPt, boxHeightPt, baseFontPt = 11,
     const m = measureWrappedTextHeightPt(lines, innerTightW, sz);
     chosenSz = sz;
     chosenLines = m.totalVisualLines;
-    if (m.neededInnerHeightPt <= availTightH + 0.5) {
+    if (m.neededInnerHeightPt <= availTightH) {
       fits = true;
       break;
     }
@@ -163,7 +211,7 @@ export function solveTextBoxFit(lines, boxWidthPt, boxHeightPt, baseFontPt = 11,
 
 /**
  * Arrange 1..4 small OK/NG reference photos strictly inside a single Photo Slot `photoSlotRect = { x, y, w, h }`
- * (where `h = imgH`, leaving the TextBox band underneath 100% clear so a grouped main Step's TextBox can span right under it!).
+ * (where `h = rowImgH`, leaving the TextBox band underneath 100% clear so a grouped main Step's TextBox can span right under it!).
  */
 function layoutOkNgMiniPhotosInPhotoSlot(items, photoSlotRect, wsAspect = 1.69) {
   const { x: cx, y: cy, w: cw, h: ch } = photoSlotRect;
@@ -210,7 +258,6 @@ function layoutOkNgMiniPhotosInPhotoSlot(items, photoSlotRect, wsAspect = 1.69) 
     }));
   }
 
-  // 3 or 4 OK/NG photos -> crisp 2x2 mini-grid strictly inside `photoSlotRect` (`w = slotW, h = imgH`)
   const hGap = 0.005;
   const vGap = 0.009;
   const miniW = (cw - hGap) / 2;
@@ -241,10 +288,11 @@ function chunkArray(arr, size) {
 }
 
 /**
- * Sequential Left-to-Right 1..10 Slot Grid Solver:
- * - `1..5` slots -> 1 single horizontal row (`numRows = 1`, maximized photos + compact tight-fitted TextBoxes)
- * - `6..10` slots -> 2 rows x 5 fixed columns (`Row 0` = slots `1..5` left-to-right; `Row 1` = slots `6..10` left-to-right)
- * - Grouping Steps NEVER alters `slotW` or `imgH`; grouping `OK/NG` into a main Step spans that Step's TextBox beneath both!
+ * Sequential Left-to-Right 1..10 Slot Grid Solver with Zero-Clip / Zero-Waste TextBox Sizing:
+ * - `1..5` slots -> 1 single horizontal row (`numRows = 1`): large photos + TextBoxes that expand downward
+ *   into free workspace to fit 100% of wrapped lines comfortably (zero clipped text while empty space sits below!).
+ * - `6..10` slots -> 2 rows x 5 fixed columns (`Row 0` = slots `1..5` left-to-right; `Row 1` = slots `6..10` left-to-right):
+ *   each row gives TextBoxes the full vertical height of its text band so narrow 5-column TextBoxes never clip!
  */
 function layoutSequentialSlotGrid(
   stepDescriptors,
@@ -256,12 +304,10 @@ function layoutSequentialSlotGrid(
   const { x: zx, y: zy, w: zw, h: zh } = zoneRect;
   const wsAspect = wsWidthPt / Math.max(1, wsHeightPt);
 
-  // Build sequential stream of slots (1..10)
   const slotTokens = [];
 
   stepDescriptors.forEach((desc, sIdx) => {
     const stepKey = `STEP_${sIdx}`;
-    // 1. Each main action photo of this Step occupies 1 photo slot
     desc.mainSubs.forEach((sub) => {
       slotTokens.push({
         tokenType: 'STEP_MAIN_PHOTO',
@@ -271,8 +317,6 @@ function layoutSequentialSlotGrid(
       });
     });
 
-    // 2. Any OK/NG photos grouped into this main Step consolidate into 4-up photo slot(s) belonging to this Step
-    //    so this Step's Floating TextBox stretches right underneath its OK/NG photo slot(s)!
     const groupedOkNgChunks = chunkArray(desc.groupedOkNgItems, MAX_OK_NG_PER_CELL);
     groupedOkNgChunks.forEach((items) => {
       slotTokens.push({
@@ -284,7 +328,6 @@ function layoutSequentialSlotGrid(
     });
   });
 
-  // 3. Standalone (ungrouped) OK/NG photos consolidate into 4-up photo slot(s) with ZERO TextBox below
   const standaloneOkNgChunks = chunkArray(standaloneOkNgEntries, MAX_OK_NG_PER_CELL);
   standaloneOkNgChunks.forEach((items) => {
     slotTokens.push({
@@ -298,12 +341,11 @@ function layoutSequentialSlotGrid(
     return { clusters: [], okNgRects: [], okNgCells: [] };
   }
 
-  // Strictly 1 row for 1..5 slots (maximized), 2 rows of 5 columns for 6..10 slots (6th+ starts Row 2 left-to-right!)
   const numRows = totalSlots <= MAX_COLS_PER_ROW ? 1 : 2;
   const gridCols = numRows === 1 ? totalSlots : MAX_COLS_PER_ROW;
   const colGap = gridCols >= 5 ? 0.013 : 0.016;
-  const rowGap = 0.024;
-  const innerGap = 0.009;
+  const rowGap = 0.022;
+  const innerGap = 0.010;
 
   let usableGridW = zw;
   if (numRows === 1 && zw > 0.75) {
@@ -313,33 +355,87 @@ function layoutSequentialSlotGrid(
 
   const slotW = (usableGridW - colGap * Math.max(0, gridCols - 1)) / Math.max(1, gridCols);
 
-  let imgH;
-  let maxTxtH;
-  let rowStrideY;
+  // Pre-assign which row (0 or 1) and columns each Step occupies so we can measure real text demand per row!
+  const stepRowSpans = new Map();
+  slotTokens.forEach((tok, globalSlotIdx) => {
+    const rIdx = numRows === 1 ? 0 : Math.floor(globalSlotIdx / MAX_COLS_PER_ROW);
+    const cIdx = numRows === 1 ? globalSlotIdx : globalSlotIdx % MAX_COLS_PER_ROW;
+    const sx = zx + cIdx * (slotW + colGap);
+    if (tok.stepKey) {
+      if (!stepRowSpans.has(tok.stepKey)) {
+        stepRowSpans.set(tok.stepKey, { desc: tok.desc, byRow: new Map() });
+      }
+      const mapByRow = stepRowSpans.get(tok.stepKey).byRow;
+      if (!mapByRow.has(rIdx)) mapByRow.set(rIdx, []);
+      mapByRow.get(rIdx).push({ x: sx, w: slotW });
+    }
+  });
 
-  if (numRows === 1) {
-    // Maximize single-row photo height while keeping natural photo aspect & compact TextBox room below
-    const singleRowImgTable = {
-      1: 0.60,
-      2: 0.58,
-      3: 0.54,
-      4: 0.47,
-      5: 0.41
-    };
-    imgH = Math.min(zh * 0.72, singleRowImgTable[totalSlots] || 0.47);
-    maxTxtH = Math.min(0.24, Math.max(0.14, zh - imgH - innerGap));
-    rowStrideY = imgH + innerGap + maxTxtH + rowGap;
-  } else {
-    const rowH = (zh - rowGap) / 2;
-    // Image-dominant split: ~68% photo height, ~30% max TextBox ceiling (tight-shrunk to actual text lines!)
-    imgH = rowH * 0.68 - innerGap;
-    maxTxtH = rowH - imgH - innerGap;
-    rowStrideY = rowH + rowGap;
+  // Compute needed 11pt TextBox height (in normalized workspace units) for each Step on its primary row
+  const rowMaxNeededTxtNorm = [0, 0];
+  const stepChosenRowAndNeed = new Map();
+
+  for (const [stepKey, info] of stepRowSpans.entries()) {
+    let chosenRow = 0;
+    let chosenCols = [];
+    for (const [rIdx, cList] of info.byRow.entries()) {
+      if (cList.length >= chosenCols.length) {
+        chosenRow = rIdx;
+        chosenCols = cList;
+      }
+    }
+    const spanW = chosenCols[chosenCols.length - 1].x + chosenCols[chosenCols.length - 1].w - chosenCols[0].x;
+    const lines = info.desc.compiled.lines || [];
+    let neededNorm = 0;
+    if (lines.length > 0) {
+      const m11 = measureWrappedTextHeightPt(lines, spanW * wsWidthPt - 10.0, 11);
+      // Add +14pt generous cushion (~1 full line of breathing room) so text never touches or clips bottom border!
+      const neededPt = m11.neededInnerHeightPt + 14.0;
+      neededNorm = neededPt / Math.max(1, wsHeightPt);
+      if (neededNorm > rowMaxNeededTxtNorm[chosenRow]) {
+        rowMaxNeededTxtNorm[chosenRow] = neededNorm;
+      }
+    }
+    stepChosenRowAndNeed.set(stepKey, { chosenRow, spanX: chosenCols[0].x, spanW, neededNorm });
   }
 
-  // Place every slot strictly sequentially:
-  // Slots 0..4 -> Row 0, Cols 0..4 (left to right)
-  // Slots 5..9 -> Row 1, Cols 0..4 (left to right)
+  // Compute per-row vertical geometry (`rowTopY[r]`, `rowImgH[r]`, `rowTxtBandH[r]`)
+  const rowTopY = [zy, zy];
+  const rowImgH = [0, 0];
+  const rowTxtBandH = [0, 0];
+
+  if (numRows === 1) {
+    // Base single-row photo height table (large photos!)
+    const baseImgTable = { 1: 0.58, 2: 0.56, 3: 0.53, 4: 0.49, 5: 0.46 };
+    let targetImgH = Math.min(zh * 0.68, baseImgTable[totalSlots] || 0.49);
+    const maxNeed = rowMaxNeededTxtNorm[0];
+
+    // If 11pt text needs more room than `zh - targetImgH - innerGap`, smoothly yield up to 10% so text stays 11pt unclipped!
+    if (maxNeed > zh - targetImgH - innerGap) {
+      targetImgH = Math.max(zh * 0.42, zh - innerGap - Math.min(zh * 0.54, maxNeed));
+    }
+
+    rowTopY[0] = zy;
+    rowImgH[0] = targetImgH;
+    // Full remaining workspace below the photo is available for TextBoxes!
+    rowTxtBandH[0] = Math.max(0.16, zh - targetImgH - innerGap);
+  } else {
+    const fixedRowH = (zh - rowGap) / 2;
+    for (let r = 0; r < 2; r += 1) {
+      rowTopY[r] = zy + r * (fixedRowH + rowGap);
+      // Default image height = 62% of row, yielding down to 54% when 5-column trilingual text on that row is dense
+      let imgFrac = 0.62;
+      const availAtDefault = fixedRowH * (1 - imgFrac) - innerGap;
+      if (rowMaxNeededTxtNorm[r] > availAtDefault) {
+        const desiredTxtH = Math.min(fixedRowH * 0.46, rowMaxNeededTxtNorm[r]);
+        imgFrac = Math.max(0.52, (fixedRowH - desiredTxtH - innerGap) / fixedRowH);
+      }
+      rowImgH[r] = fixedRowH * imgFrac;
+      rowTxtBandH[r] = Math.max(0.12, fixedRowH - rowImgH[r] - innerGap);
+    }
+  }
+
+  // Place every slot sequentially
   const stepPlacements = new Map();
   const okNgRects = [];
   const okNgCells = [];
@@ -348,8 +444,8 @@ function layoutSequentialSlotGrid(
     const rIdx = numRows === 1 ? 0 : Math.floor(globalSlotIdx / MAX_COLS_PER_ROW);
     const cIdx = numRows === 1 ? globalSlotIdx : globalSlotIdx % MAX_COLS_PER_ROW;
     const sx = zx + cIdx * (slotW + colGap);
-    const ry = zy + rIdx * rowStrideY;
-    const slotRect = { x: sx, y: ry, w: slotW, h: imgH };
+    const ry = rowTopY[rIdx];
+    const slotRect = { x: sx, y: ry, w: slotW, h: rowImgH[rIdx] };
 
     if (tok.tokenType === 'STEP_MAIN_PHOTO' || tok.tokenType === 'STEP_GROUPED_OKNG') {
       if (!stepPlacements.has(tok.stepKey)) {
@@ -357,12 +453,11 @@ function layoutSequentialSlotGrid(
           desc: tok.desc,
           photoRects: [],
           groupedOkNgCells: [],
-          slotsByRow: new Map()
+          allSlotRects: []
         });
       }
       const rec = stepPlacements.get(tok.stepKey);
-      if (!rec.slotsByRow.has(rIdx)) rec.slotsByRow.set(rIdx, []);
-      rec.slotsByRow.get(rIdx).push(slotRect);
+      rec.allSlotRects.push(slotRect);
 
       if (tok.tokenType === 'STEP_MAIN_PHOTO') {
         rec.photoRects.push({
@@ -380,68 +475,56 @@ function layoutSequentialSlotGrid(
         okNgRects.push(...miniRects);
       }
     } else {
-      // Standalone OK/NG Photo Slot (pure image cell, zero TextBox!)
       const miniRects = layoutOkNgMiniPhotosInPhotoSlot(tok.items, slotRect, wsAspect);
       okNgCells.push({ cellRect: slotRect, groupedStepId: null, items: miniRects });
       okNgRects.push(...miniRects);
     }
   });
 
-  // Build Step clusters with compact, tight-fitted Floating TextBoxes spanning all slots of that Step
-  // (including any grouped OK/NG slot attached to that Step!)
+  // Build final Step clusters with roomy, zero-clip Floating TextBoxes
   const placedClusters = [];
 
   stepDescriptors.forEach((desc, sIdx) => {
     const stepKey = `STEP_${sIdx}`;
     const rec = stepPlacements.get(stepKey);
-    if (!rec) return;
+    const spanInfo = stepChosenRowAndNeed.get(stepKey);
+    if (!rec || !spanInfo) return;
 
     const hasTextBox = Boolean(desc.compiled.lines && desc.compiled.lines.length > 0);
-
-    // Pick widest contiguous row segment of this Step for its spanning Floating TextBox
-    let chosenRowIdx = 0;
-    let chosenSlots = [];
-    for (const [rIdx, rList] of rec.slotsByRow.entries()) {
-      if (rList.length >= chosenSlots.length) {
-        chosenRowIdx = rIdx;
-        chosenSlots = rList;
-      }
-    }
-
-    const firstSlot = chosenSlots[0];
-    const lastSlot = chosenSlots[chosenSlots.length - 1];
-    const spanX = firstSlot.x;
-    const spanW = lastSlot.x + lastSlot.w - firstSlot.x;
-    const spanRy = zy + chosenRowIdx * rowStrideY;
+    const rIdx = spanInfo.chosenRow;
+    const availBandH = rowTxtBandH[rIdx];
 
     let textBoxRect = null;
     let textFit = { fontSizePt: 11, tightMargins: false, wrappedLines: 0 };
 
     if (hasTextBox) {
-      const boxWidthPt = spanW * wsWidthPt;
-      const maxBoxHeightPt = maxTxtH * wsHeightPt;
-      const mAt11 = measureWrappedTextHeightPt(desc.compiled.lines, boxWidthPt - 9.0, 11);
-      // Compact TextBox height: hugs actual wrapped text lines (min ~32pt) instead of giant empty white boxes!
-      const minCompactPt = Math.min(maxBoxHeightPt, 32);
-      const naturalHeightPt = Math.max(minCompactPt, mAt11.neededInnerHeightPt + 8.5);
-      const finalBoxHeightPt = Math.min(maxBoxHeightPt, naturalHeightPt);
-      const finalTxtH = finalBoxHeightPt / Math.max(1, wsHeightPt);
+      let finalTxtH;
+      if (numRows === 1) {
+        // On 1-row pages: comfortable minimum (20% of workspace) + expands freely up to `availBandH` to hold all text!
+        const minComfortableNorm = Math.min(availBandH, 0.20);
+        finalTxtH = Math.min(availBandH, Math.max(minComfortableNorm, spanInfo.neededNorm));
+      } else {
+        // On 2-row pages: give full `availBandH` of that row so narrow 5-col TextBoxes get 100% of available height!
+        finalTxtH = availBandH;
+      }
+
+      const boxWidthPt = spanInfo.spanW * wsWidthPt;
+      const boxHeightPt = finalTxtH * wsHeightPt;
 
       textBoxRect = {
-        x: spanX,
-        y: spanRy + imgH + innerGap,
-        w: spanW,
+        x: spanInfo.spanX,
+        y: rowTopY[rIdx] + rowImgH[rIdx] + innerGap,
+        w: spanInfo.spanW,
         h: finalTxtH
       };
-      textFit = solveTextBoxFit(desc.compiled.lines, boxWidthPt, finalBoxHeightPt, 11, 7.5);
+      textFit = solveTextBoxFit(desc.compiled.lines, boxWidthPt, boxHeightPt, 11, 7.0);
     }
 
-    const allStepSlotRects = [...rec.slotsByRow.values()].flat();
-    const minPx = Math.min(...allStepSlotRects.map((r) => r.x));
-    const maxPx = Math.max(...allStepSlotRects.map((r) => r.x + r.w));
-    const minPy = Math.min(...allStepSlotRects.map((r) => r.y));
+    const minPx = Math.min(...rec.allSlotRects.map((r) => r.x));
+    const maxPx = Math.max(...rec.allSlotRects.map((r) => r.x + r.w));
+    const minPy = Math.min(...rec.allSlotRects.map((r) => r.y));
     const maxPy = Math.max(
-      ...allStepSlotRects.map((r) => r.y + r.h),
+      ...rec.allSlotRects.map((r) => r.y + r.h),
       textBoxRect ? textBoxRect.y + textBoxRect.h : 0
     );
 
@@ -461,7 +544,7 @@ function layoutSequentialSlotGrid(
       fontSizePt: textFit.fontSizePt,
       tightMargins: textFit.tightMargins,
       wrappedLines: textFit.wrappedLines,
-      imageHeightPct: Math.round((imgH / Math.max(1e-4, imgH + maxTxtH)) * 100)
+      imageHeightPct: Math.round((rowImgH[rIdx] / Math.max(1e-4, rowImgH[rIdx] + availBandH)) * 100)
     });
   });
 
@@ -469,16 +552,12 @@ function layoutSequentialSlotGrid(
 }
 
 /**
- * Paginate station steps so each ISO B4 page holds up to `maxSlotsPerPage` (default 10) sequential slots:
- * - Each main action photo = 1 slot
- * - Grouped OK/NG photos inside a main Step = `ceil(k / 4)` slot(s) attached to that Step
- * - Standalone OK/NG photos on the page consolidate into `ceil(standaloneCount / 4)` slot(s).
+ * Paginate station steps so each page holds up to `maxSlotsPerPage` (default 10) sequential slots.
  */
 function paginateStepsIntoSequentialSlots(allSteps, maxSlotsPerPage = MAX_CELLS_PER_PAGE) {
   if (!allSteps || allSteps.length === 0) return [[]];
   const cap = Math.max(1, Number(maxSlotsPerPage) || MAX_CELLS_PER_PAGE);
 
-  // Split any single mega-step having > cap slots into safe slices
   const normalizedSteps = [];
   for (const stp of allSteps) {
     const subs = stp.subItems || [];
@@ -539,10 +618,18 @@ function paginateStepsIntoSequentialSlots(allSteps, maxSlotsPerPage = MAX_CELLS_
 }
 
 /**
- * Solve complete visual & Excel A1:S55 layout descriptors for a Station's MOI page(s).
+ * Solve complete visual & Excel A1:S55 layout descriptors for a Station's MOI page(s),
+ * honoring `project.meta.printFormat`.
  */
 export function solveStationPages(station, project, maxStepsPerPage = MAX_CELLS_PER_PAGE) {
-  const pagePreset = PAGE_PRESETS.ISO_B4_LANDSCAPE;
+  const printFormat = resolvePrintFormat(project?.meta);
+  const pagePreset = {
+    id: printFormat.presetId,
+    label: `${printFormat.paperWidthMm} × ${printFormat.paperHeightMm} mm`,
+    widthMm: printFormat.paperWidthMm,
+    heightMm: printFormat.paperHeightMm,
+    aspect: printFormat.paperWidthMm / Math.max(1, printFormat.paperHeightMm)
+  };
   const bomAndTools = aggregateStationBomAndTools(station);
   const metrics = computeStationMetrics(station, project);
   const activeLangs = resolveActiveLangOrder(project?.meta);
@@ -550,6 +637,8 @@ export function solveStationPages(station, project, maxStepsPerPage = MAX_CELLS_
   const allSteps = station.steps || [];
   const pageChunks = paginateStepsIntoSequentialSlots(allSteps, maxStepsPerPage);
   const totalPages = pageChunks.length;
+
+  const bodyBudgetPt = Math.max(220, printFormat.totalHeightPt - EXCEL_FIXED_CHROME_HT_PT);
 
   return pageChunks.map((stepsOnPage, pIdx) => {
     const pageNo = pIdx + 1;
@@ -571,9 +660,9 @@ export function solveStationPages(station, project, maxStepsPerPage = MAX_CELLS_
     const workspaceEndRow = Math.max(20, 54 - pageBomTools.totalTableRows);
     const totalWsRows = workspaceEndRow - workspaceStartRow + 1;
     const wsRowHeightPt = Number(
-      Math.max(7.5, (EXCEL_BODY_BUDGET_PT - pageBomTools.totalTableRows * EXCEL_TBL_ROW_HT_PT) / totalWsRows).toFixed(2)
+      Math.max(6.5, (bodyBudgetPt - pageBomTools.totalTableRows * EXCEL_TBL_ROW_HT_PT) / totalWsRows).toFixed(2)
     );
-    const wsWidthPt = EXCEL_WS_WIDTH_PT;
+    const wsWidthPt = printFormat.totalWidthPt;
     const wsHeightPt = totalWsRows * wsRowHeightPt;
 
     const stepDescriptors = [];
@@ -586,7 +675,6 @@ export function solveStationPages(station, project, maxStepsPerPage = MAX_CELLS_
         .sort((a, b) => (a.role === 'OK_SAMPLE' ? 0 : 1) - (b.role === 'OK_SAMPLE' ? 0 : 1));
 
       if (mainSubs.length > 0) {
-        // Any OK/NG inside a main Step stays grouped with that Step so its TextBox spans beneath it!
         stepDescriptors.push({
           step: stp,
           mainSubs,
@@ -594,7 +682,6 @@ export function solveStationPages(station, project, maxStepsPerPage = MAX_CELLS_
           compiled: compileStepContent(stp, project)
         });
       } else {
-        // Pure OK/NG step (not grouped with any main Step) -> standalone OK/NG photo cell (no TextBox)
         for (const refSub of okNgSubs) {
           standaloneOkNgEntries.push({ sub: refSub, stepId: stp.stepId });
         }
@@ -631,6 +718,7 @@ export function solveStationPages(station, project, maxStepsPerPage = MAX_CELLS_
       totalPages,
       pageLabel: `${pageNo}/${totalPages}`,
       pagePreset,
+      printFormat,
       wsRowHeightPt,
       wsWidthPt,
       wsHeightPt,

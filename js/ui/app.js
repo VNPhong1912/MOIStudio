@@ -46,6 +46,8 @@ import {
   EMPTY_ACTION_LABEL_ID,
   isEmptyActionLabel,
   clearStepTextBox,
+  PAPER_FORMAT_PRESETS,
+  resolvePrintFormat,
   ensureSubTransform,
   rotateSubMedia90CW,
   applyCropToSubMedia,
@@ -77,6 +79,7 @@ import { exportProjectToXlsx } from '../export/xlsxExporter.js';
 import { LibraryWindowController, LIB_SYNC_CHANNEL } from './libraryWindow.js';
 
 const THEME_STORAGE_KEY = 'moi_studio_theme';
+const PRINT_FMT_STORAGE_KEY = 'moi_print_format_v1';
 const IDB_POOL_KEY = 'global_asset_pool_v1';
 const IDB_CLIP_KEY = 'global_clipboard_vault_v1';
 const MAX_HISTORY_STEPS = 35;
@@ -1863,10 +1866,91 @@ function renderMeaneeLangBar() {
   });
 }
 
+function persistPrintFormatGlobally(fmt) {
+  try {
+    localStorage.setItem(PRINT_FMT_STORAGE_KEY, JSON.stringify(fmt));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function loadGlobalPrintFormatIfAny() {
+  try {
+    const raw = localStorage.getItem(PRINT_FMT_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function syncDynamicPrintCss() {
+  const fmt = resolvePrintFormat(state.project?.meta);
+  let styleEl = document.getElementById('dynamicMoiPrintStyle');
+  if (!styleEl) {
+    styleEl = document.createElement('style');
+    styleEl.id = 'dynamicMoiPrintStyle';
+    document.head.appendChild(styleEl);
+  }
+  const sheetBaseH = Math.round(1120 / (fmt.paperWidthMm / Math.max(1, fmt.paperHeightMm)));
+  const usableW = Math.max(60, fmt.paperWidthMm - fmt.marginMm * 2);
+  const usableH = Math.max(50, fmt.paperHeightMm - fmt.marginMm * 2 - 0.8);
+  const targetWmm = Math.min(usableW, fmt.contentWidthMm);
+  const targetHmm = Math.min(usableH, fmt.contentHeightMm);
+  const mmToPx96 = 96 / 25.4;
+  const scaleX = (targetWmm * mmToPx96) / 1120;
+  const scaleY = (targetHmm * mmToPx96) / sheetBaseH;
+  const printScale = Number(Math.min(scaleX, scaleY).toFixed(4));
+
+  styleEl.textContent = `
+    @media print {
+      @page {
+        size: ${fmt.paperWidthMm}mm ${fmt.paperHeightMm}mm;
+        margin: ${fmt.marginMm}mm;
+      }
+      .moi-sheet-scaler {
+        width: ${usableW}mm !important;
+        height: ${usableH}mm !important;
+        align-items: ${fmt.centerVert ? 'center' : 'flex-start'} !important;
+        justify-content: ${fmt.centerHoriz ? 'center' : 'flex-start'} !important;
+      }
+      .moi-sheet {
+        width: 1120px !important;
+        height: ${sheetBaseH}px !important;
+        min-height: ${sheetBaseH}px !important;
+        max-height: ${sheetBaseH}px !important;
+        transform-origin: ${fmt.centerHoriz ? 'center' : 'left'} ${fmt.centerVert ? 'center' : 'top'} !important;
+        transform: scale(${printScale}) !important;
+      }
+    }
+  `;
+}
+
 function syncSettingsPopoverControls() {
   const m = state.project.meta;
   m.complianceIcons = m.complianceIcons || { esd: true, rohs: true };
   m.ppeIcons = m.ppeIcons || { mask: true, wristStrap: true, gloves: true, goggles: false };
+  const fmt = resolvePrintFormat(m);
+  m.printFormat = { ...(m.printFormat || {}), ...fmt };
+
+  document.querySelectorAll('[data-paper-preset]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.paperPreset === fmt.presetId);
+  });
+  const setIfUnfocused = (id, val) => {
+    const el = document.getElementById(id);
+    if (el && document.activeElement !== el) el.value = val;
+  };
+  setIfUnfocused('cfgPaperW', fmt.paperWidthMm);
+  setIfUnfocused('cfgPaperH', fmt.paperHeightMm);
+  setIfUnfocused('cfgContentW', fmt.contentWidthMm);
+  setIfUnfocused('cfgContentH', fmt.contentHeightMm);
+  setIfUnfocused('cfgMarginMm', fmt.marginMm);
+
+  const btnNo = document.getElementById('btnScaleNo');
+  const btnFit = document.getElementById('btnScaleFit');
+  if (btnNo) btnNo.classList.toggle('active', fmt.scalingMode === 'NO_SCALING');
+  if (btnFit) btnFit.classList.toggle('active', fmt.scalingMode === 'FIT_ONE_PAGE');
+  const chkCenter = document.getElementById('chkPrintCenter');
+  if (chkCenter) chkCenter.checked = fmt.centerHoriz && fmt.centerVert;
 
   if (document.activeElement !== document.getElementById('cfgBrandText')) {
     document.getElementById('cfgBrandText').value = m.brandText ?? 'LITEON®';
@@ -1882,6 +1966,7 @@ function syncSettingsPopoverControls() {
   document.getElementById('chkPpeGoggles').checked = Boolean(m.ppeIcons.goggles);
   renderMeaneeLangBar();
   syncThemeControls();
+  syncDynamicPrintCss();
 }
 
 // ================= ZONE 2: LEFT VERTICAL-FIRST INPUT ASSET POOL =================
@@ -2630,6 +2715,61 @@ function startInlineSheetCellEdit(cellEl, station) {
   });
 }
 
+/**
+ * Live DOM TextBox Auto-Fit Guarantee:
+ * Ensures zero clipped lines inside any `.moi-floating-textbox` on Web by:
+ * 1. Expanding the TextBox downward into any free space below it before lower rows/workspace bottom, AND
+ * 2. Smoothly stepping down `font-size` if text still exceeds the available vertical box height!
+ */
+function fitLiveDomTextBoxes(stageEl = document.getElementById('draftingStage')) {
+  if (!stageEl) return;
+  stageEl.querySelectorAll('.moi-floating-workspace').forEach((wsEl) => {
+    const wsH = wsEl.offsetHeight;
+    if (wsH < 40) return;
+
+    const allChildren = [
+      ...wsEl.querySelectorAll('.moi-floating-photo'),
+      ...wsEl.querySelectorAll('.moi-floating-textbox')
+    ];
+
+    wsEl.querySelectorAll('.moi-floating-textbox').forEach((tbEl) => {
+      if (tbEl.scrollHeight <= tbEl.clientHeight + 1) return;
+
+      const tbTop = tbEl.offsetTop;
+      const tbLeft = tbEl.offsetLeft;
+      const tbRight = tbLeft + tbEl.offsetWidth;
+      let obstacleY = wsH - 3;
+
+      for (const other of allChildren) {
+        if (other === tbEl) continue;
+        const oTop = other.offsetTop;
+        if (oTop <= tbTop + 6) continue;
+        const oLeft = other.offsetLeft;
+        const oRight = oLeft + other.offsetWidth;
+        if (oRight > tbLeft + 2 && oLeft < tbRight - 2) {
+          obstacleY = Math.min(obstacleY, oTop - 4);
+        }
+      }
+
+      const maxAvailPx = Math.max(tbEl.offsetHeight, obstacleY - tbTop);
+      if (maxAvailPx > tbEl.offsetHeight + 2) {
+        const grownPx = Math.min(maxAvailPx, tbEl.scrollHeight + 4);
+        tbEl.style.height = `${((grownPx / wsH) * 100).toFixed(2)}%`;
+      }
+
+      if (tbEl.scrollHeight <= tbEl.clientHeight + 1) return;
+
+      tbEl.style.padding = '2.5px 5px';
+      tbEl.style.lineHeight = '1.21';
+      let curPx = parseFloat(tbEl.style.fontSize) || 13.4;
+      while (tbEl.scrollHeight > tbEl.clientHeight + 1 && curPx > 8.2) {
+        curPx = Number((curPx - 0.4).toFixed(2));
+        tbEl.style.fontSize = `${curPx}px`;
+      }
+    });
+  });
+}
+
 function syncSheetScalerBoxes() {
   const scale = state.zoomPct / 100;
   document.querySelectorAll('.moi-sheet-scaler').forEach((scaler) => {
@@ -2666,8 +2806,10 @@ function renderDraftingStage() {
       const h = pg.header;
       const fgDisplay = String(h.fgPn || '').toUpperCase().startsWith('FG') ? h.fgPn : `FG PN: ${h.fgPn}`;
       const floatingElements = [];
+      const sheetAspect = pg.pagePreset?.aspect || 353 / 250;
+      const sheetBaseH = Math.max(540, Math.round(1120 / sheetAspect));
       const estWsW = 1117;
-      const estWsH = Math.max(260, 637 - (pg.bomAndTools?.totalTableRows || 0) * 21);
+      const estWsH = Math.max(220, sheetBaseH - 156 - (pg.bomAndTools?.totalTableRows || 0) * 21);
 
       if (pg.clusters.length === 0 && pg.okNgRects.length === 0) {
         floatingElements.push(
@@ -2701,9 +2843,9 @@ function renderDraftingStage() {
           if (cluster.hasTextBox && tb && cluster.compiled.lines.length > 0) {
             const isStepSel = cluster.step.stepId === state.activeStepId;
             const isTbFocused = isStepSel && state.selectionFocus === 'TEXTBOX';
-            const webFontPx = ((cluster.fontSizePt || 11) * (14.6 / 11)).toFixed(2);
-            const webPad = cluster.tightMargins ? '2.5px 5px' : '5px 8px';
-            const webLh = cluster.tightMargins ? '1.26' : '1.32';
+            const webFontPx = ((cluster.fontSizePt || 11) * (13.4 / 11)).toFixed(2);
+            const webPad = cluster.tightMargins ? '2.5px 5px' : '4px 7px';
+            const webLh = cluster.tightMargins ? '1.22' : '1.28';
             const linesHtml = cluster.compiled.lines
               .map((ln) => `<div class="moi-line">${escapeHtml(ln.text)}</div>`)
               .join('');
@@ -2776,8 +2918,8 @@ function renderDraftingStage() {
           </table>`;
       }
 
-      return `<div class="moi-sheet-scaler" style="width:${Math.round(1120 * scale)}px; height:${Math.round(793 * scale)}px;">
-        <article class="moi-sheet ${glideCls}" data-page-idx="${pgIdx}" style="--sheet-scale:${scale};">
+      return `<div class="moi-sheet-scaler" style="width:${Math.round(1120 * scale)}px; height:${Math.round(sheetBaseH * scale)}px;">
+        <article class="moi-sheet ${glideCls}" data-page-idx="${pgIdx}" style="--sheet-scale:${scale}; height:${sheetBaseH}px; min-height:${sheetBaseH}px;">
           <div class="moi-top-banner">
             <div class="moi-banner-left" data-open-ppe="1" title="Logo / ESD / RoHS">
               <canvas class="moi-hdr-left-cvs" width="320" height="54" style="width:100%; height:42px;"></canvas>
@@ -2846,6 +2988,7 @@ function renderDraftingStage() {
     .join('');
 
   syncSheetScalerBoxes();
+  fitLiveDomTextBoxes(stageEl);
 
   stageEl.querySelectorAll('.moi-hdr-left-cvs').forEach((cvs) => drawHeaderLeftBrandAndCompliance(cvs, state.project.meta));
   stageEl.querySelectorAll('.moi-hdr-right-cvs').forEach((cvs) => drawHeaderRightPpeIcons(cvs, state.project.meta));
@@ -3468,14 +3611,28 @@ function renderAll() {
 function wireGlobalEvents() {
   const settingsPop = document.getElementById('topSettingsPopover');
   const settingsBtn = document.getElementById('btnToggleSettingsPopover');
+  const quickPrintBtn = document.getElementById('btnQuickPrintFormat');
 
-  settingsBtn.onclick = (e) => {
+  const openOrToggleSettings = (e, focusPrintSection = false) => {
     e.stopPropagation();
     closeContextMenus();
     syncSettingsPopoverControls();
-    settingsPop.hidden = !settingsPop.hidden;
+    if (focusPrintSection) {
+      settingsPop.hidden = false;
+    } else {
+      settingsPop.hidden = !settingsPop.hidden;
+    }
     settingsBtn.classList.toggle('active', !settingsPop.hidden);
+    if (quickPrintBtn) quickPrintBtn.classList.toggle('active', !settingsPop.hidden && focusPrintSection);
+    if (focusPrintSection && !settingsPop.hidden) {
+      document.getElementById('cfgContentW')?.focus();
+    }
   };
+
+  settingsBtn.onclick = (e) => openOrToggleSettings(e, false);
+  if (quickPrintBtn) {
+    quickPrintBtn.onclick = (e) => openOrToggleSettings(e, true);
+  }
 
   document.addEventListener('click', (e) => {
     if (!e.target.closest('#proDropdownPortal') && !e.target.closest('.pro-dd-trigger')) {
@@ -3485,10 +3642,12 @@ function wireGlobalEvents() {
       !settingsPop.hidden &&
       !e.target.closest('#topSettingsPopover') &&
       !e.target.closest('#btnToggleSettingsPopover') &&
+      !e.target.closest('#btnQuickPrintFormat') &&
       !e.target.closest('[data-open-ppe]')
     ) {
       settingsPop.hidden = true;
       settingsBtn.classList.remove('active');
+      if (quickPrintBtn) quickPrintBtn.classList.remove('active');
     }
     if (
       !e.target.closest('#photoContextMenu') &&
@@ -3674,6 +3833,104 @@ function wireGlobalEvents() {
   document.getElementById('btnThemeDay').onclick = () => applyTheme('day');
   document.getElementById('btnThemeNight').onclick = () => applyTheme('night');
 
+  // Page & Print Format (mm) Controls
+  const applyUpdatedPrintFormat = (patch, historyTag = 'PRINT_FORMAT_EDIT') => {
+    pushHistorySnapshot(historyTag);
+    const prev = resolvePrintFormat(state.project.meta);
+    const next = resolvePrintFormat({ ...prev, ...patch });
+    state.project.meta.printFormat = next;
+    persistPrintFormatGlobally(next);
+    syncSettingsPopoverControls();
+    scheduleSave();
+    renderDraftingStage();
+  };
+
+  document.querySelectorAll('[data-paper-preset]').forEach((btn) => {
+    btn.onclick = () => {
+      const pid = btn.dataset.paperPreset;
+      const preset = PAPER_FORMAT_PRESETS[pid];
+      if (!preset) return;
+      applyUpdatedPrintFormat({
+        presetId: preset.id,
+        paperWidthMm: preset.paperWidthMm,
+        paperHeightMm: preset.paperHeightMm,
+        contentWidthMm: preset.contentWidthMm,
+        contentHeightMm: preset.contentHeightMm,
+        excelPaperCode: preset.excelPaperCode
+      });
+      showToast(`Đã áp dụng khổ in ${preset.label}`);
+    };
+  });
+
+  const commitNumericFormatFields = () => {
+    const cur = resolvePrintFormat(state.project.meta);
+    const pw = Number(document.getElementById('cfgPaperW').value) || cur.paperWidthMm;
+    const ph = Number(document.getElementById('cfgPaperH').value) || cur.paperHeightMm;
+    const cw = Number(document.getElementById('cfgContentW').value) || cur.contentWidthMm;
+    const ch = Number(document.getElementById('cfgContentH').value) || cur.contentHeightMm;
+    const mgRaw = Number(document.getElementById('cfgMarginMm').value);
+    const mg = Number.isFinite(mgRaw) ? mgRaw : cur.marginMm;
+
+    const matchedPreset = ['ISO_B4', 'JIS_B4', 'A3', 'A4'].find((k) => {
+      const p = PAPER_FORMAT_PRESETS[k];
+      return (
+        Math.max(pw, ph) === p.paperWidthMm &&
+        Math.min(pw, ph) === p.paperHeightMm &&
+        Math.max(cw, ch) === p.contentWidthMm &&
+        Math.min(cw, ch) === p.contentHeightMm
+      );
+    });
+
+    applyUpdatedPrintFormat({
+      presetId: matchedPreset || 'CUSTOM',
+      paperWidthMm: pw,
+      paperHeightMm: ph,
+      contentWidthMm: cw,
+      contentHeightMm: ch,
+      marginMm: mg
+    });
+  };
+
+  ['cfgPaperW', 'cfgPaperH', 'cfgContentW', 'cfgContentH', 'cfgMarginMm'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.onchange = commitNumericFormatFields;
+    el.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        el.blur();
+        commitNumericFormatFields();
+      }
+    });
+  });
+
+  document.getElementById('btnScaleNo').onclick = () => {
+    applyUpdatedPrintFormat({ scalingMode: 'NO_SCALING' });
+  };
+  document.getElementById('btnScaleFit').onclick = () => {
+    applyUpdatedPrintFormat({ scalingMode: 'FIT_ONE_PAGE' });
+  };
+  document.getElementById('chkPrintCenter').onchange = (e) => {
+    const v = Boolean(e.target.checked);
+    applyUpdatedPrintFormat({ centerHoriz: v, centerVert: v });
+  };
+  document.getElementById('btnResetPrintFormat').onclick = () => {
+    const p = PAPER_FORMAT_PRESETS.ISO_B4;
+    applyUpdatedPrintFormat({
+      presetId: 'ISO_B4',
+      paperWidthMm: p.paperWidthMm,
+      paperHeightMm: p.paperHeightMm,
+      contentWidthMm: p.contentWidthMm,
+      contentHeightMm: p.contentHeightMm,
+      marginMm: 0,
+      excelPaperCode: p.excelPaperCode,
+      scalingMode: 'NO_SCALING',
+      centerHoriz: true,
+      centerVert: true
+    });
+    showToast('Đã khôi phục chuẩn ISO B4 (353×250mm · Khung 305×216mm)');
+  };
+
   document.getElementById('btnResetLangOrder').onclick = () => {
     pushHistorySnapshot();
     state.project.meta.langOrder = ['vi', 'en', 'zh'];
@@ -3730,8 +3987,10 @@ function wireGlobalEvents() {
   document.getElementById('btnDemoProject').onclick = async () => {
     settingsPop.hidden = true;
     pushHistorySnapshot();
+    const keepFmt = resolvePrintFormat(state.project?.meta);
     await saveGlobalLibraryFromProject(state.project);
     const demo = buildDemoPthLineProject();
+    demo.meta.printFormat = keepFmt;
     await applyGlobalLibraryToProject(demo);
     state.project = demo;
     state.assetPool = [];
@@ -3746,9 +4005,11 @@ function wireGlobalEvents() {
   document.getElementById('btnBlankProject').onclick = async () => {
     settingsPop.hidden = true;
     pushHistorySnapshot();
+    const keepFmt = resolvePrintFormat(state.project?.meta);
     await saveGlobalLibraryFromProject(state.project);
     const st1 = createStation('A1');
     const blank = createProject({ stations: [st1] });
+    blank.meta.printFormat = keepFmt;
     await applyGlobalLibraryToProject(blank);
     state.project = blank;
     state.activeStationId = st1.stationId;
@@ -4265,8 +4526,10 @@ async function boot() {
 
   await hydratePoolsFromIdb();
 
+  let hadSavedPrintFmt = false;
   try {
     const saved = await loadActiveProject();
+    hadSavedPrintFmt = Boolean(saved?.meta?.printFormat);
     state.project = saved ? reindexProject(saved) : buildDemoPthLineProject();
   } catch {
     state.project = buildDemoPthLineProject();
@@ -4274,6 +4537,13 @@ async function boot() {
 
   seedAssetPoolFromProjectIfEmpty(state.project);
   state.project.meta.langOrder = resolveActiveLangOrder(state.project.meta);
+  const globalFmt = loadGlobalPrintFormatIfAny();
+  if (globalFmt && !hadSavedPrintFmt) {
+    state.project.meta.printFormat = resolvePrintFormat(globalFmt);
+  } else {
+    state.project.meta.printFormat = resolvePrintFormat(state.project.meta);
+  }
+  syncDynamicPrintCss();
   ensureValidSelection();
   renderAll();
 }

@@ -69,6 +69,14 @@
           </svg>
         </button>
 
+        <button id="btnQuickPrintFormat" class="util-icon-btn" type="button" data-tip="Định dạng Khổ giấy &amp; Khung In (mm)">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="6 9 6 2 18 2 18 9"></polyline>
+            <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"></path>
+            <rect x="6" y="14" width="12" height="8"></rect>
+          </svg>
+        </button>
+
         <button id="btnToggleSettingsPopover" class="util-icon-btn" type="button" data-tip="Cài đặt">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="3"></circle>
@@ -88,6 +96,53 @@
 
       <!-- Top-Right Settings Popover -->
       <div id="topSettingsPopover" class="top-settings-popover glass-surface" hidden>
+        <div id="printFormatSection" class="settings-section">
+          <div class="row-between">
+            <span class="sec-icon-title">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+              <span>Định dạng Khổ In (mm)</span>
+            </span>
+            <button id="btnResetPrintFormat" class="icon-mini-act" type="button" title="Khôi phục chuẩn B4 mặc định">
+              <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.3"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+            </button>
+          </div>
+
+          <div id="paperPresetBar" class="print-preset-pills">
+            <button type="button" class="print-preset-chip" data-paper-preset="ISO_B4" title="ISO B4: 353 × 250 mm (Mã Excel 42)">ISO B4</button>
+            <button type="button" class="print-preset-chip" data-paper-preset="JIS_B4" title="JIS B4 máy photo: 364 × 257 mm (Mã Excel 13)">JIS B4</button>
+            <button type="button" class="print-preset-chip" data-paper-preset="A3" title="A3 Ngang: 420 × 297 mm">A3</button>
+            <button type="button" class="print-preset-chip" data-paper-preset="A4" title="A4 Ngang: 297 × 210 mm">A4</button>
+          </div>
+
+          <div class="print-fmt-grid">
+            <span class="fmt-lbl" title="Kích thước giấy máy in (Ngang × Dọc mm)">Khổ giấy</span>
+            <input id="cfgPaperW" class="slim-direct-input fmt-num" type="number" min="120" max="1000" step="1" title="Chiều rộng khổ giấy (mm)" />
+            <span class="fmt-x">×</span>
+            <input id="cfgPaperH" class="slim-direct-input fmt-num" type="number" min="90" max="800" step="1" title="Chiều cao khổ giấy (mm)" />
+
+            <span class="fmt-lbl" title="Kích thước vùng khung A1:S55 thực tế khi in No Scaling (giảm nếu máy bị tràn trang, tăng nếu muốn sát mép hơn)">Khung in</span>
+            <input id="cfgContentW" class="slim-direct-input fmt-num" type="number" min="80" max="980" step="1" title="Chiều rộng khung nội dung A1:S55 (mm)" />
+            <span class="fmt-x">×</span>
+            <input id="cfgContentH" class="slim-direct-input fmt-num" type="number" min="60" max="780" step="1" title="Chiều cao khung nội dung A1:S55 (mm)" />
+          </div>
+
+          <div class="print-flags-row">
+            <label class="fmt-inline-box" title="Lề in Margins (mm)">
+              <span>Lề</span>
+              <input id="cfgMarginMm" class="slim-direct-input fmt-margin-inp" type="number" min="0" max="40" step="1" />
+            </label>
+            <div class="print-scale-seg" title="Chế độ tỷ lệ trang khi mở trong Excel">
+              <button type="button" id="btnScaleNo" class="scale-seg-btn">No Scale</button>
+              <button type="button" id="btnScaleFit" class="scale-seg-btn">Ép 1 trang</button>
+            </div>
+            <label class="ppe-chip fmt-center-chip" title="Center Horizontally &amp; Vertically">
+              <input id="chkPrintCenter" type="checkbox" />
+              <span>Giữa</span>
+            </label>
+          </div>
+          <div class="fmt-micro-hint">Tràn trang khi No Scaling ➔ giảm nhẹ <b>Khung in</b> (VD: 295×208) hoặc chọn <b>Ép 1 trang</b>.</div>
+        </div>
+
         <div class="settings-section">
           <div class="row-between">
             <span class="sec-icon-title">

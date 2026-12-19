@@ -24,6 +24,8 @@ import {
   applyActionLabelToSubMedia,
   EMPTY_ACTION_LABEL_ID,
   clearStepTextBox,
+  PAPER_FORMAT_PRESETS,
+  resolvePrintFormat,
   reindexProject,
   getEffectiveSubDimensions,
   rotateSubMedia90CW,
@@ -43,6 +45,7 @@ import {
 import {
   solveStationPages,
   solveTextBoxFit,
+  measureWrappedTextHeightPt,
   MAX_CELLS_PER_PAGE,
   MAX_OK_NG_PER_CELL
 } from '../js/core/layoutSolver.js';
@@ -542,9 +545,9 @@ test('Grouping steps never resizes/deforms photos (0% delta), merges/stretches T
   }
 });
 
-// 13. Sequential 1..5 Single-Row Maximized Layout & 6..10 Left-to-Right Two-Row Layout + Compact TextBoxes
-test('Keep 1..5 slots in 1 maximized horizontal row with compact TextBoxes, and start Row 2 left-to-right from the 6th slot', () => {
-  // 4 photos MUST stay in 1 single horizontal row (not 2x2!) with large photos and compact TextBoxes
+// 13. Sequential 1..5 Single-Row Maximized Layout & 6..10 Left-to-Right Two-Row Layout + Zero-Clip Dynamic TextBoxes
+test('Keep 1..5 slots in 1 maximized horizontal row with zero-clip dynamic TextBoxes, and start Row 2 left-to-right from the 6th slot', () => {
+  // 4 photos MUST stay in 1 single horizontal row (not 2x2!) with large photos and roomy unclipped TextBoxes
   const st4 = createStation('A4');
   const proj4 = createProject({ stations: [st4] });
   for (let k = 0; k < 4; k += 1) {
@@ -554,14 +557,42 @@ test('Keep 1..5 slots in 1 maximized horizontal row with compact TextBoxes, and 
   assert.equal(pg4.clusters.length, 4);
   const yRow0 = pg4.clusters[0].photoRects[0].rect.y;
   for (let k = 0; k < 4; k += 1) {
-    const pr = pg4.clusters[k].photoRects[0].rect;
-    const tb = pg4.clusters[k].textBoxRect;
+    const cl = pg4.clusters[k];
+    const pr = cl.photoRects[0].rect;
+    const tb = cl.textBoxRect;
     assert.equal(pr.y, yRow0, 'All 4 photos must sit on 1 single horizontal row');
-    assert.ok(pr.h >= 0.45, `Expected large photo height >= 0.45 on 4-photo single row, got ${pr.h}`);
-    assert.ok(tb.h < pr.h * 0.45, `Expected compact TextBox height << photo height, got tb.h=${tb.h}, pr.h=${pr.h}`);
+    assert.ok(pr.h >= 0.42, `Expected large photo height >= 0.42 on 4-photo single row, got ${pr.h}`);
+    assert.ok(tb.h >= 0.18 && tb.y + tb.h <= 0.995, `Expected roomy in-bounds TextBox, got y=${tb.y}, h=${tb.h}`);
+    const fitCheck = solveTextBoxFit(cl.compiled.lines, tb.w * pg4.wsWidthPt, tb.h * pg4.wsHeightPt, 11, 7.0);
+    assert.equal(fitCheck.overflowed, false, 'Single-row 4-column TextBox must NEVER clip or overflow trilingual text');
+    const measured = measureWrappedTextHeightPt(
+      cl.compiled.lines,
+      tb.w * pg4.wsWidthPt - (cl.tightMargins ? 5.6 : 10.0),
+      cl.fontSizePt
+    );
+    assert.ok(
+      measured.neededInnerHeightPt <= tb.h * pg4.wsHeightPt,
+      `Measured wrapped text (${measured.neededInnerHeightPt}pt) exceeded TextBox height (${tb.h * pg4.wsHeightPt}pt)`
+    );
     if (k > 0) {
       assert.ok(pr.x > pg4.clusters[k - 1].photoRects[0].rect.x, 'Photos 1..4 must run strictly left-to-right');
     }
+  }
+
+  // 10 dense trilingual Steps (2 rows x 5 narrow columns) must ALSO fit 100% inside their TextBoxes without clipping!
+  const st10 = createStation('DIP10');
+  const proj10 = createProject({ stations: [st10] });
+  for (let k = 0; k < 10; k += 1) {
+    const { sub } = addImageToStation(proj10, st10.stationId, { naturalWidth: 1000, naturalHeight: 800 });
+    sub.params.location = 'EC1, EC2, EC3, EC4';
+    sub.params.polarity = 'EC_STRIPE';
+  }
+  const pg10 = solveStationPages(st10, proj10)[0];
+  assert.equal(pg10.clusters.length, 10);
+  for (const cl of pg10.clusters) {
+    const tb = cl.textBoxRect;
+    const fit10 = solveTextBoxFit(cl.compiled.lines, tb.w * pg10.wsWidthPt, tb.h * pg10.wsHeightPt, 11, 7.0);
+    assert.equal(fit10.overflowed, false, `Dense 10-slot 5-column TextBox overflowed at font ${cl.fontSizePt}pt!`);
   }
 
   // 7 photos: 1..5 on Row 1 left-to-right; 6..7 on Row 2 strictly left-to-right starting at col 0!
@@ -582,6 +613,49 @@ test('Keep 1..5 slots in 1 maximized horizontal row with compact TextBoxes, and 
   assert.equal(pg7.clusters[6].photoRects[0].rect.y, r2Y);
   assert.ok(Math.abs(pg7.clusters[5].photoRects[0].rect.x - pg7.clusters[0].photoRects[0].rect.x) < 1e-9, '6th photo must align with Col 1');
   assert.ok(Math.abs(pg7.clusters[6].photoRects[0].rect.x - pg7.clusters[1].photoRects[0].rect.x) < 1e-9, '7th photo must align with Col 2');
+});
+
+// 14. User-Configurable Page & Print Format (mm) Normalization & Propagation
+test('Resolve user-entered Page & Print Format (250x353 / 353x250 / JIS B4 / A4 / Custom mm) cleanly into layout solver', () => {
+  assert.ok(PAPER_FORMAT_PRESETS.ISO_B4 && PAPER_FORMAT_PRESETS.JIS_B4 && PAPER_FORMAT_PRESETS.A3 && PAPER_FORMAT_PRESETS.A4);
+
+  // Entering "250 x 353" (short side first) auto-normalizes to Landscape 353 x 250 mm
+  const normSwap = resolvePrintFormat({
+    presetId: 'CUSTOM',
+    paperWidthMm: 250,
+    paperHeightMm: 353,
+    contentWidthMm: 208,
+    contentHeightMm: 295,
+    marginMm: 0,
+    scalingMode: 'NO_SCALING'
+  });
+  assert.equal(normSwap.paperWidthMm, 353);
+  assert.equal(normSwap.paperHeightMm, 250);
+  assert.equal(normSwap.contentWidthMm, 295);
+  assert.equal(normSwap.contentHeightMm, 208);
+
+  // Custom user format propagates into solveStationPages row height & column width points
+  const st = createStation('ASSY1');
+  const proj = createProject({ stations: [st] });
+  proj.meta.printFormat = resolvePrintFormat({
+    presetId: 'JIS_B4',
+    paperWidthMm: 364,
+    paperHeightMm: 257,
+    contentWidthMm: 316,
+    contentHeightMm: 223,
+    excelPaperCode: 13,
+    scalingMode: 'FIT_ONE_PAGE',
+    marginMm: 3
+  });
+  addImageToStation(proj, st.stationId, { naturalWidth: 1200, naturalHeight: 900 });
+
+  const pg = solveStationPages(st, proj)[0];
+  assert.equal(pg.printFormat.paperWidthMm, 364);
+  assert.equal(pg.printFormat.paperHeightMm, 257);
+  assert.equal(pg.printFormat.excelPaperCode, 13);
+  assert.equal(pg.printFormat.scalingMode, 'FIT_ONE_PAGE');
+  assert.equal(pg.printFormat.marginMm, 3);
+  assert.ok(Math.abs(pg.wsWidthPt - pg.printFormat.totalWidthPt) < 0.2);
 });
 
 console.log(`\nALL ${passed} ISO B4 A1:S54 SUITES PASSED CLEANLY!`);

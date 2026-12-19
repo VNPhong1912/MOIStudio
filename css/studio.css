@@ -461,7 +461,9 @@ body {
   position: absolute;
   top: 50px;
   right: 12px;
-  width: 298px;
+  width: 316px;
+  max-height: calc(100vh - 64px);
+  overflow-y: auto;
   padding: 11px;
   border-radius: 14px;
   background: var(--glass-menu-bg);
@@ -470,6 +472,107 @@ body {
   gap: 10px;
   z-index: 80;
   animation: popIn 150ms var(--ease-spring);
+}
+
+.print-preset-pills {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+}
+
+.print-preset-chip {
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 140ms ease;
+}
+.print-preset-chip:hover {
+  color: var(--text-main);
+  border-color: var(--border-strong);
+}
+.print-preset-chip.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.print-fmt-grid {
+  display: grid;
+  grid-template-columns: 58px 1fr 12px 1fr;
+  align-items: center;
+  gap: 4px;
+}
+.fmt-lbl {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+.fmt-x {
+  text-align: center;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.fmt-num {
+  text-align: center;
+  padding: 2px 4px !important;
+  height: 25px !important;
+  font-weight: 700;
+}
+
+.print-flags-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+}
+.fmt-inline-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+.fmt-margin-inp {
+  width: 38px !important;
+  height: 24px !important;
+  text-align: center;
+  padding: 1px 2px !important;
+}
+.print-scale-seg {
+  display: inline-flex;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-input);
+  padding: 1.5px;
+  gap: 2px;
+}
+.scale-seg-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 3px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.scale-seg-btn.active {
+  background: var(--accent);
+  color: #ffffff;
+}
+.fmt-center-chip {
+  padding: 2px 6px !important;
+}
+.fmt-micro-hint {
+  font-size: 10px;
+  line-height: 1.3;
+  color: var(--text-dim);
 }
 
 .settings-section {
@@ -1292,9 +1395,9 @@ body {
   background: #ffffff;
   color: #000000;
   font-family: "Times New Roman", Times, serif;
-  font-size: 14.6px;
-  line-height: 1.32;
-  padding: 5px 8px;
+  font-size: 13.4px;
+  line-height: 1.28;
+  padding: 4px 7px;
   overflow: hidden;
   cursor: pointer;
 }
