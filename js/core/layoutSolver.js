@@ -19,7 +19,7 @@
 import { compileStepContent } from './clauseCompiler.js';
 import { aggregateStationBomAndTools } from './bomAggregator.js';
 import { computeStationMetrics } from './lineBalance.js';
-import { isOkNgRole, resolvePrintFormat } from './schema.js';
+import { isOkNgRole, resolvePrintFormat, resolveSheetTemplateMetrics } from './schema.js';
 import { resolveActiveLangOrder } from './labelRegistry.js';
 
 export const MAX_CELLS_PER_PAGE = 10;
@@ -299,7 +299,8 @@ function layoutSequentialSlotGrid(
   standaloneOkNgEntries,
   zoneRect,
   wsWidthPt = EXCEL_WS_WIDTH_PT,
-  wsHeightPt = EXCEL_BODY_BUDGET_PT
+  wsHeightPt = EXCEL_BODY_BUDGET_PT,
+  baseFontPt = 11
 ) {
   const { x: zx, y: zy, w: zw, h: zh } = zoneRect;
   const wsAspect = wsWidthPt / Math.max(1, wsHeightPt);
@@ -388,9 +389,9 @@ function layoutSequentialSlotGrid(
     const lines = info.desc.compiled.lines || [];
     let neededNorm = 0;
     if (lines.length > 0) {
-      const m11 = measureWrappedTextHeightPt(lines, spanW * wsWidthPt - 10.0, 11);
+      const mBase = measureWrappedTextHeightPt(lines, spanW * wsWidthPt - 10.0, baseFontPt);
       // Add +14pt generous cushion (~1 full line of breathing room) so text never touches or clips bottom border!
-      const neededPt = m11.neededInnerHeightPt + 14.0;
+      const neededPt = mBase.neededInnerHeightPt + 14.0;
       neededNorm = neededPt / Math.max(1, wsHeightPt);
       if (neededNorm > rowMaxNeededTxtNorm[chosenRow]) {
         rowMaxNeededTxtNorm[chosenRow] = neededNorm;
@@ -500,8 +501,8 @@ function layoutSequentialSlotGrid(
     if (hasTextBox) {
       let finalTxtH;
       if (numRows === 1) {
-        // On 1-row pages: comfortable minimum (20% of workspace) + expands freely up to `availBandH` to hold all text!
-        const minComfortableNorm = Math.min(availBandH, 0.20);
+        // On 1-row pages: snug comfortable minimum (13% of workspace) + expands freely up to `availBandH` to hold 100% of text!
+        const minComfortableNorm = Math.min(availBandH, 0.13);
         finalTxtH = Math.min(availBandH, Math.max(minComfortableNorm, spanInfo.neededNorm));
       } else {
         // On 2-row pages: give full `availBandH` of that row so narrow 5-col TextBoxes get 100% of available height!
@@ -517,7 +518,7 @@ function layoutSequentialSlotGrid(
         w: spanInfo.spanW,
         h: finalTxtH
       };
-      textFit = solveTextBoxFit(desc.compiled.lines, boxWidthPt, boxHeightPt, 11, 7.0);
+      textFit = solveTextBoxFit(desc.compiled.lines, boxWidthPt, boxHeightPt, baseFontPt, 7.0);
     }
 
     const minPx = Math.min(...rec.allSlotRects.map((r) => r.x));
@@ -619,16 +620,19 @@ function paginateStepsIntoSequentialSlots(allSteps, maxSlotsPerPage = MAX_CELLS_
 
 /**
  * Solve complete visual & Excel A1:S55 layout descriptors for a Station's MOI page(s),
- * honoring `project.meta.printFormat`.
+ * honoring an imported Company `.xlsx` Template (`project.meta.excelTemplate`) or built-in ISO B4 defaults.
  */
 export function solveStationPages(station, project, maxStepsPerPage = MAX_CELLS_PER_PAGE) {
   const printFormat = resolvePrintFormat(project?.meta);
+  const templateMetrics = resolveSheetTemplateMetrics(project?.meta);
   const pagePreset = {
-    id: printFormat.presetId,
-    label: `${printFormat.paperWidthMm} × ${printFormat.paperHeightMm} mm`,
+    id: templateMetrics.hasCustomTemplate ? 'CUSTOM_XLSX_TEMPLATE' : printFormat.presetId,
+    label: templateMetrics.hasCustomTemplate
+      ? `${templateMetrics.sourceSheetName} (${templateMetrics.paperName})`
+      : `${printFormat.paperWidthMm} × ${printFormat.paperHeightMm} mm`,
     widthMm: printFormat.paperWidthMm,
     heightMm: printFormat.paperHeightMm,
-    aspect: printFormat.paperWidthMm / Math.max(1, printFormat.paperHeightMm)
+    aspect: templateMetrics.aspect || printFormat.paperWidthMm / Math.max(1, printFormat.paperHeightMm)
   };
   const bomAndTools = aggregateStationBomAndTools(station);
   const metrics = computeStationMetrics(station, project);
@@ -638,7 +642,9 @@ export function solveStationPages(station, project, maxStepsPerPage = MAX_CELLS_
   const pageChunks = paginateStepsIntoSequentialSlots(allSteps, maxStepsPerPage);
   const totalPages = pageChunks.length;
 
-  const bodyBudgetPt = Math.max(220, printFormat.totalHeightPt - EXCEL_FIXED_CHROME_HT_PT);
+  const bodyLastRow = Math.max(20, templateMetrics.signoffRow - 1);
+  const bodyBudgetPt = Math.max(220, templateMetrics.bodyTotalPt);
+  const tblRowHtPt = templateMetrics.tblRowHtPt || EXCEL_TBL_ROW_HT_PT;
 
   return pageChunks.map((stepsOnPage, pIdx) => {
     const pageNo = pIdx + 1;
@@ -657,13 +663,30 @@ export function solveStationPages(station, project, maxStepsPerPage = MAX_CELLS_
         };
 
     const workspaceStartRow = 7;
-    const workspaceEndRow = Math.max(20, 54 - pageBomTools.totalTableRows);
+    const workspaceEndRow = Math.max(20, bodyLastRow - pageBomTools.totalTableRows);
     const totalWsRows = workspaceEndRow - workspaceStartRow + 1;
-    const wsRowHeightPt = Number(
-      Math.max(6.5, (bodyBudgetPt - pageBomTools.totalTableRows * EXCEL_TBL_ROW_HT_PT) / totalWsRows).toFixed(2)
-    );
-    const wsWidthPt = printFormat.totalWidthPt;
-    const wsHeightPt = totalWsRows * wsRowHeightPt;
+
+    let wsRowHeightsPt;
+    if (templateMetrics.hasCustomTemplate && templateMetrics.bodyRowsPt.length >= totalWsRows) {
+      const baseSlice = templateMetrics.bodyRowsPt.slice(0, totalWsRows);
+      if (pageBomTools.totalTableRows === 0) {
+        wsRowHeightsPt = baseSlice.map((h) => Number(h.toFixed(2)));
+      } else {
+        const targetWsPt = Math.max(120, bodyBudgetPt - pageBomTools.totalTableRows * tblRowHtPt);
+        const rawSum = baseSlice.reduce((a, b) => a + b, 0) || 1;
+        const ratio = targetWsPt / rawSum;
+        wsRowHeightsPt = baseSlice.map((h) => Number(Math.max(4.5, h * ratio).toFixed(2)));
+      }
+    } else {
+      const avgHt = Number(
+        Math.max(6.5, (bodyBudgetPt - pageBomTools.totalTableRows * tblRowHtPt) / totalWsRows).toFixed(2)
+      );
+      wsRowHeightsPt = new Array(totalWsRows).fill(avgHt);
+    }
+
+    const wsWidthPt = templateMetrics.totalWidthPt;
+    const wsHeightPt = Number(wsRowHeightsPt.reduce((a, b) => a + b, 0).toFixed(2));
+    const wsRowHeightPt = Number((wsHeightPt / Math.max(1, totalWsRows)).toFixed(2));
 
     const stepDescriptors = [];
     const standaloneOkNgEntries = [];
@@ -707,7 +730,8 @@ export function solveStationPages(station, project, maxStepsPerPage = MAX_CELLS_
         h: 1 - padY * 2
       },
       wsWidthPt,
-      wsHeightPt
+      wsHeightPt,
+      templateMetrics.textBoxBaseFontPt || 11
     );
 
     const hdrLangs = activeLangs.length <= 2 ? activeLangs : ['zh', 'vi'];
@@ -719,7 +743,9 @@ export function solveStationPages(station, project, maxStepsPerPage = MAX_CELLS_
       pageLabel: `${pageNo}/${totalPages}`,
       pagePreset,
       printFormat,
+      templateMetrics,
       wsRowHeightPt,
+      wsRowHeightsPt,
       wsWidthPt,
       wsHeightPt,
       header: {

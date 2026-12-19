@@ -26,6 +26,7 @@ import {
   clearStepTextBox,
   PAPER_FORMAT_PRESETS,
   resolvePrintFormat,
+  resolveSheetTemplateMetrics,
   reindexProject,
   getEffectiveSubDimensions,
   rotateSubMedia90CW,
@@ -562,7 +563,7 @@ test('Keep 1..5 slots in 1 maximized horizontal row with zero-clip dynamic TextB
     const tb = cl.textBoxRect;
     assert.equal(pr.y, yRow0, 'All 4 photos must sit on 1 single horizontal row');
     assert.ok(pr.h >= 0.42, `Expected large photo height >= 0.42 on 4-photo single row, got ${pr.h}`);
-    assert.ok(tb.h >= 0.18 && tb.y + tb.h <= 0.995, `Expected roomy in-bounds TextBox, got y=${tb.y}, h=${tb.h}`);
+    assert.ok(tb.h >= 0.12 && tb.y + tb.h <= 0.995, `Expected roomy in-bounds TextBox, got y=${tb.y}, h=${tb.h}`);
     const fitCheck = solveTextBoxFit(cl.compiled.lines, tb.w * pg4.wsWidthPt, tb.h * pg4.wsHeightPt, 11, 7.0);
     assert.equal(fitCheck.overflowed, false, 'Single-row 4-column TextBox must NEVER clip or overflow trilingual text');
     const measured = measureWrappedTextHeightPt(
@@ -656,6 +657,47 @@ test('Resolve user-entered Page & Print Format (250x353 / 353x250 / JIS B4 / A4 
   assert.equal(pg.printFormat.scalingMode, 'FIT_ONE_PAGE');
   assert.equal(pg.printFormat.marginMm, 3);
   assert.ok(Math.abs(pg.wsWidthPt - pg.printFormat.totalWidthPt) < 0.2);
+});
+
+// 15. Company `.xlsx` Template Metrics Propagation (Non-Uniform A..S Columns + 1:1 Isotropic Aspect Ratio)
+test('Company .xlsx template with non-uniform A..S columns & 56 rows preserves 1:1 photo aspect and exact total height', () => {
+  const unevenCols = [6.5, 6.5, 9.2, 10.5, 3.5, 3.5, 3.5, 3.5, 8.8, 18.2, 17.4, 8.0, 8.0, 7.6, 12.0, 8.5, 6.2, 6.2, 6.2];
+  const rowHts = [18, 18, 15, 15, 15, 15, ...new Array(48).fill(11.2), 18, 6];
+  const st = createStation('ASSY130');
+  const proj = createProject({ stations: [st] });
+  proj.meta.excelTemplate = {
+    sourceFileName: 'Mau_MOI_CongTy.xlsx',
+    sourceSheetName: '003-01-00_1',
+    paperName: 'ISO B4 (250×353)',
+    totalRows: 56,
+    signoffRow: 55,
+    trailingBlankRows: [6],
+    printAreaRef: '$A$1:$S$56',
+    normalFont: { name: 'Calibri', sizePt: 11, mdwPx: 7, rawXml: '<font><sz val="11"/><name val="Calibri"/></font>' },
+    colWidthsChars: unevenCols,
+    rowHeightsPt: rowHts,
+    fitToPage: false,
+    printOptions: { horizontalCentered: true, verticalCentered: true },
+    pageMargins: { left: 0, right: 0, top: 0, bottom: 0, header: 0, footer: 0 },
+    pageSetup: { paperSize: 42, orientation: 'landscape', scale: 100, attrs: { paperSize: '42', orientation: 'landscape', scale: '100' } },
+    textBoxStyle: { fontName: 'Times New Roman', fontSizePt: 10.5, lIns: 45720, rIns: 45720, tIns: 27432, bIns: 27432 }
+  };
+  addImageToStation(proj, st.stationId, { naturalWidth: 1000, naturalHeight: 1000 });
+
+  const tpl = resolveSheetTemplateMetrics(proj.meta);
+  assert.equal(tpl.hasCustomTemplate, true);
+  assert.equal(tpl.totalRows, 56);
+  assert.equal(tpl.signoffRow, 55);
+  assert.equal(tpl.textBoxBaseFontPt, 10.5);
+
+  const pg = solveStationPages(st, proj)[0];
+  assert.equal(pg.templateMetrics.hasCustomTemplate, true);
+  assert.equal(pg.clusters[0].fontSizePt, 10.5, 'Must honor company template TextBox base font 10.5pt');
+  const pr = pg.clusters[0].photoRects[0].rect;
+  const bake = computeIsotropicSlotBakeSize(pr, pg.workspaceStartRow, pg.workspaceEndRow, pg.wsRowHeightsPt, tpl.colWidthsPt);
+  const drawn = computeSubMediaDrawRect({ x: 0, y: 0, w: bake.widthPx, h: bake.heightPx }, 1000, 1000);
+  const physAspect = ((drawn.drawW / bake.widthPx) * bake.picWPt) / ((drawn.drawH / bake.heightPx) * bake.picHPt);
+  assert.ok(Math.abs(physAspect - 1.0) < 0.008, `1:1 square photo deformed on uneven template columns: ${physAspect}`);
 });
 
 console.log(`\nALL ${passed} ISO B4 A1:S54 SUITES PASSED CLEANLY!`);

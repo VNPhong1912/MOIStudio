@@ -46,8 +46,7 @@ import {
   EMPTY_ACTION_LABEL_ID,
   isEmptyActionLabel,
   clearStepTextBox,
-  PAPER_FORMAT_PRESETS,
-  resolvePrintFormat,
+  resolveSheetTemplateMetrics,
   ensureSubTransform,
   rotateSubMedia90CW,
   applyCropToSubMedia,
@@ -76,10 +75,11 @@ import {
   drawHeaderRightPpeIcons
 } from '../export/imageBaker.js';
 import { exportProjectToXlsx } from '../export/xlsxExporter.js';
+import { parseXlsxTemplateBytes } from '../export/xlsxTemplateParser.js';
 import { LibraryWindowController, LIB_SYNC_CHANNEL } from './libraryWindow.js';
 
 const THEME_STORAGE_KEY = 'moi_studio_theme';
-const PRINT_FMT_STORAGE_KEY = 'moi_print_format_v1';
+const EXCEL_TPL_STORAGE_KEY = 'moi_excel_template_v1';
 const IDB_POOL_KEY = 'global_asset_pool_v1';
 const IDB_CLIP_KEY = 'global_clipboard_vault_v1';
 const MAX_HISTORY_STEPS = 35;
@@ -155,7 +155,8 @@ const state = {
 
   lastModalOpener: null,
   imageCache: new Map(),
-  dragBox: null
+  dragBox: null,
+  excelTemplateSheets: {}
 };
 
 let libController = null;
@@ -1866,91 +1867,165 @@ function renderMeaneeLangBar() {
   });
 }
 
-function persistPrintFormatGlobally(fmt) {
+function persistExcelTemplateGlobally(activeTpl, sheetsMap = {}) {
   try {
-    localStorage.setItem(PRINT_FMT_STORAGE_KEY, JSON.stringify(fmt));
+    if (!activeTpl) {
+      localStorage.removeItem(EXCEL_TPL_STORAGE_KEY);
+    } else {
+      localStorage.setItem(
+        EXCEL_TPL_STORAGE_KEY,
+        JSON.stringify({ activeProfile: activeTpl, profilesBySheet: sheetsMap || {} })
+      );
+    }
   } catch {
     // ignore storage quota errors
   }
 }
 
-function loadGlobalPrintFormatIfAny() {
+function loadGlobalExcelTemplateIfAny() {
   try {
-    const raw = localStorage.getItem(PRINT_FMT_STORAGE_KEY);
-    return raw ? JSON.parse(raw) : null;
+    const raw = localStorage.getItem(EXCEL_TPL_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed?.activeProfile) return parsed;
+    if (parsed?.colWidthsChars) return { activeProfile: parsed, profilesBySheet: {} };
+    return null;
   } catch {
     return null;
   }
 }
 
 function syncDynamicPrintCss() {
-  const fmt = resolvePrintFormat(state.project?.meta);
+  const tpl = resolveSheetTemplateMetrics(state.project?.meta);
   let styleEl = document.getElementById('dynamicMoiPrintStyle');
   if (!styleEl) {
     styleEl = document.createElement('style');
     styleEl.id = 'dynamicMoiPrintStyle';
     document.head.appendChild(styleEl);
   }
-  const sheetBaseH = Math.round(1120 / (fmt.paperWidthMm / Math.max(1, fmt.paperHeightMm)));
-  const usableW = Math.max(60, fmt.paperWidthMm - fmt.marginMm * 2);
-  const usableH = Math.max(50, fmt.paperHeightMm - fmt.marginMm * 2 - 0.8);
-  const targetWmm = Math.min(usableW, fmt.contentWidthMm);
-  const targetHmm = Math.min(usableH, fmt.contentHeightMm);
+  const sheetBaseH = Math.max(540, Math.round(1120 / (tpl.aspect || 353 / 250)));
+  const paperWmm = tpl.hasCustomTemplate ? Math.round((tpl.totalWidthPt / 72) * 25.4 + 24) : 353;
+  const paperHmm = tpl.hasCustomTemplate ? Math.round((tpl.totalHeightPt / 72) * 25.4 + 20) : 250;
+  const contentWmm = (tpl.totalWidthPt / 72) * 25.4;
+  const contentHmm = (tpl.totalHeightPt / 72) * 25.4;
   const mmToPx96 = 96 / 25.4;
-  const scaleX = (targetWmm * mmToPx96) / 1120;
-  const scaleY = (targetHmm * mmToPx96) / sheetBaseH;
-  const printScale = Number(Math.min(scaleX, scaleY).toFixed(4));
+  const printScale = Number(Math.min((contentWmm * mmToPx96) / 1120, (contentHmm * mmToPx96) / sheetBaseH).toFixed(4));
+  const hCenter = tpl.printOptions?.horizontalCentered !== false;
+  const vCenter = tpl.printOptions?.verticalCentered !== false;
 
   styleEl.textContent = `
     @media print {
       @page {
-        size: ${fmt.paperWidthMm}mm ${fmt.paperHeightMm}mm;
-        margin: ${fmt.marginMm}mm;
+        size: ${paperWmm}mm ${paperHmm}mm;
+        margin: 0mm;
       }
       .moi-sheet-scaler {
-        width: ${usableW}mm !important;
-        height: ${usableH}mm !important;
-        align-items: ${fmt.centerVert ? 'center' : 'flex-start'} !important;
-        justify-content: ${fmt.centerHoriz ? 'center' : 'flex-start'} !important;
+        width: ${paperWmm}mm !important;
+        height: ${paperHmm - 0.8}mm !important;
+        align-items: ${vCenter ? 'center' : 'flex-start'} !important;
+        justify-content: ${hCenter ? 'center' : 'flex-start'} !important;
       }
       .moi-sheet {
         width: 1120px !important;
         height: ${sheetBaseH}px !important;
         min-height: ${sheetBaseH}px !important;
         max-height: ${sheetBaseH}px !important;
-        transform-origin: ${fmt.centerHoriz ? 'center' : 'left'} ${fmt.centerVert ? 'center' : 'top'} !important;
+        transform-origin: ${hCenter ? 'center' : 'left'} ${vCenter ? 'center' : 'top'} !important;
         transform: scale(${printScale}) !important;
       }
     }
   `;
 }
 
+function syncExcelTemplateUi() {
+  const tpl = state.project?.meta?.excelTemplate || null;
+  const hasTpl = Boolean(tpl && Array.isArray(tpl.colWidthsChars) && tpl.colWidthsChars.length === 19);
+
+  const dotEl = document.getElementById('excelTplActiveDot');
+  const clearBtn = document.getElementById('btnClearExcelTemplate');
+  const dropEl = document.getElementById('excelTemplateDropzone');
+  const cardEl = document.getElementById('excelTemplateActiveCard');
+  const fileNameEl = document.getElementById('excelTplFileName');
+  const sheetRowEl = document.getElementById('excelTplSheetPickerRow');
+  const sheetSelEl = document.getElementById('selExcelTemplateSheet');
+  const metaEl = document.getElementById('excelTplMetaSummary');
+  const exportBtn = document.getElementById('btnExportXlsx');
+  const tplBtn = document.getElementById('btnImportExcelTemplate');
+
+  if (dotEl) dotEl.hidden = !hasTpl;
+  if (clearBtn) clearBtn.hidden = !hasTpl;
+  if (dropEl) dropEl.hidden = hasTpl;
+  if (cardEl) cardEl.hidden = !hasTpl;
+
+  if (hasTpl) {
+    if (fileNameEl) {
+      fileNameEl.textContent = tpl.sourceFileName || 'template.xlsx';
+      fileNameEl.title = tpl.sourceFileName || '';
+    }
+    const sheetKeys = Object.keys(state.excelTemplateSheets || {});
+    if (sheetRowEl && sheetSelEl) {
+      if (sheetKeys.length > 1) {
+        sheetRowEl.hidden = false;
+        sheetSelEl.innerHTML = sheetKeys
+          .map(
+            (name) =>
+              `<option value="${escapeHtml(name)}" ${name === tpl.sourceSheetName ? 'selected' : ''}>${escapeHtml(name)}</option>`
+          )
+          .join('');
+      } else {
+        sheetRowEl.hidden = true;
+      }
+    }
+    const scaleTxt = tpl.fitToPage
+      ? `Fit ${tpl.pageSetup?.fitToWidth || 1}×${tpl.pageSetup?.fitToHeight || 1}`
+      : `Scale ${tpl.pageSetup?.scale || 100}%`;
+    const areaTxt = (tpl.printAreaRef || '$A$1:$S$55').replace(/\$/g, '');
+    const fontTxt = `${tpl.normalFont?.name || 'Normal'} ${tpl.normalFont?.sizePt || 11}`;
+    if (metaEl) {
+      metaEl.textContent = `Sheet: ${tpl.sourceSheetName} · ${areaTxt} · ${tpl.paperName} · ${scaleTxt} · Font: ${fontTxt}`;
+    }
+    if (exportBtn) {
+      exportBtn.dataset.tip = `Xuất Excel theo khung mẫu (${tpl.sourceSheetName} · ${areaTxt})`;
+    }
+    if (tplBtn) {
+      tplBtn.dataset.tip = `Khung Excel đang dùng: ${tpl.sourceFileName} (${tpl.sourceSheetName})`;
+    }
+  } else {
+    if (exportBtn) exportBtn.dataset.tip = 'Xuất Excel B4 (A1:S55)';
+    if (tplBtn) tplBtn.dataset.tip = 'Nạp khung Excel mẫu (.xlsx)';
+  }
+}
+
+async function importCompanyExcelTemplateFile(file) {
+  if (!file) return;
+  if (!/\.xlsx$/i.test(file.name || '')) {
+    showToast('Vui lòng chọn đúng file Excel định dạng .xlsx');
+    return;
+  }
+  try {
+    const ab = await file.arrayBuffer();
+    const { activeProfile, profilesBySheet } = await parseXlsxTemplateBytes(ab, file.name);
+    pushHistorySnapshot();
+    state.project.meta.excelTemplate = activeProfile;
+    state.excelTemplateSheets = profilesBySheet || { [activeProfile.sourceSheetName]: activeProfile };
+    persistExcelTemplateGlobally(activeProfile, state.excelTemplateSheets);
+    syncSettingsPopoverControls();
+    scheduleSave();
+    renderDraftingStage();
+    const areaTxt = (activeProfile.printAreaRef || '$A$1:$S$55').replace(/\$/g, '');
+    showToast(`Đã nạp khung Excel: ${file.name} (${activeProfile.sourceSheetName} · ${areaTxt})`);
+  } catch (err) {
+    console.error('Excel template import failed:', err);
+    showToast(`Lỗi đọc khung .xlsx: ${err.message || err}`);
+  }
+}
+
 function syncSettingsPopoverControls() {
   const m = state.project.meta;
   m.complianceIcons = m.complianceIcons || { esd: true, rohs: true };
   m.ppeIcons = m.ppeIcons || { mask: true, wristStrap: true, gloves: true, goggles: false };
-  const fmt = resolvePrintFormat(m);
-  m.printFormat = { ...(m.printFormat || {}), ...fmt };
 
-  document.querySelectorAll('[data-paper-preset]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.paperPreset === fmt.presetId);
-  });
-  const setIfUnfocused = (id, val) => {
-    const el = document.getElementById(id);
-    if (el && document.activeElement !== el) el.value = val;
-  };
-  setIfUnfocused('cfgPaperW', fmt.paperWidthMm);
-  setIfUnfocused('cfgPaperH', fmt.paperHeightMm);
-  setIfUnfocused('cfgContentW', fmt.contentWidthMm);
-  setIfUnfocused('cfgContentH', fmt.contentHeightMm);
-  setIfUnfocused('cfgMarginMm', fmt.marginMm);
-
-  const btnNo = document.getElementById('btnScaleNo');
-  const btnFit = document.getElementById('btnScaleFit');
-  if (btnNo) btnNo.classList.toggle('active', fmt.scalingMode === 'NO_SCALING');
-  if (btnFit) btnFit.classList.toggle('active', fmt.scalingMode === 'FIT_ONE_PAGE');
-  const chkCenter = document.getElementById('chkPrintCenter');
-  if (chkCenter) chkCenter.checked = fmt.centerHoriz && fmt.centerVert;
+  syncExcelTemplateUi();
 
   if (document.activeElement !== document.getElementById('cfgBrandText')) {
     document.getElementById('cfgBrandText').value = m.brandText ?? 'LITEON®';
@@ -2113,14 +2188,15 @@ function renderBottomPillBar() {
         const isAct = sub.subId === state.activeSubId;
         const roleCls = sub.role === 'OK_SAMPLE' ? 'is-ok' : sub.role === 'NG_SAMPLE' ? 'is-ng' : '';
         const lbl = findActionLabelById(sub.actionLabelId, state.project);
-        const textTag = isGrouped
-          ? sub.badge
-          : isOkNgRole(sub.role)
-          ? sub.badge
-          : `${stp.stepNo} · ${lbl.shortName.vi}`;
+        const textTag = isOkNgRole(sub.role)
+          ? sub.badge || (sub.role === 'OK_SAMPLE' ? 'OK' : 'NG')
+          : sub.topRightBadge && sub.topRightBadge.startsWith('P.')
+          ? sub.topRightBadge
+          : `Step ${stp.stepNo}`;
+        const labelHint = !isOkNgRole(sub.role) && lbl?.shortName?.vi ? ` (${lbl.shortName.vi})` : '';
         const tip = isGrouped
-          ? 'Nhấn giữ 0.5s để Tách · Chuột phải mở Menu'
-          : 'Kéo đổi chỗ · Kéo giữ đè 0.45s để Gộp · Chuột phải mở Menu';
+          ? `${textTag}${labelHint} · Nhấn giữ 0.5s để Tách · Chuột phải mở Menu`
+          : `${textTag}${labelHint} · Kéo đổi chỗ · Kéo giữ đè 0.45s để Gộp · Chuột phải mở Menu`;
 
         return `
           <div class="photo-pill ${roleCls} ${isAct ? 'active' : ''}"
@@ -3611,27 +3687,24 @@ function renderAll() {
 function wireGlobalEvents() {
   const settingsPop = document.getElementById('topSettingsPopover');
   const settingsBtn = document.getElementById('btnToggleSettingsPopover');
-  const quickPrintBtn = document.getElementById('btnQuickPrintFormat');
+  const importTplBtn = document.getElementById('btnImportExcelTemplate');
 
-  const openOrToggleSettings = (e, focusPrintSection = false) => {
+  const openOrToggleSettings = (e, openForTemplate = false) => {
     e.stopPropagation();
     closeContextMenus();
     syncSettingsPopoverControls();
-    if (focusPrintSection) {
-      settingsPop.hidden = false;
+    if (openForTemplate) {
+      settingsPop.hidden = !settingsPop.hidden && importTplBtn?.classList.contains('active');
     } else {
       settingsPop.hidden = !settingsPop.hidden;
     }
-    settingsBtn.classList.toggle('active', !settingsPop.hidden);
-    if (quickPrintBtn) quickPrintBtn.classList.toggle('active', !settingsPop.hidden && focusPrintSection);
-    if (focusPrintSection && !settingsPop.hidden) {
-      document.getElementById('cfgContentW')?.focus();
-    }
+    settingsBtn.classList.toggle('active', !settingsPop.hidden && !openForTemplate);
+    if (importTplBtn) importTplBtn.classList.toggle('active', !settingsPop.hidden && openForTemplate);
   };
 
   settingsBtn.onclick = (e) => openOrToggleSettings(e, false);
-  if (quickPrintBtn) {
-    quickPrintBtn.onclick = (e) => openOrToggleSettings(e, true);
+  if (importTplBtn) {
+    importTplBtn.onclick = (e) => openOrToggleSettings(e, true);
   }
 
   document.addEventListener('click', (e) => {
@@ -3642,12 +3715,12 @@ function wireGlobalEvents() {
       !settingsPop.hidden &&
       !e.target.closest('#topSettingsPopover') &&
       !e.target.closest('#btnToggleSettingsPopover') &&
-      !e.target.closest('#btnQuickPrintFormat') &&
+      !e.target.closest('#btnImportExcelTemplate') &&
       !e.target.closest('[data-open-ppe]')
     ) {
       settingsPop.hidden = true;
       settingsBtn.classList.remove('active');
-      if (quickPrintBtn) quickPrintBtn.classList.remove('active');
+      if (importTplBtn) importTplBtn.classList.remove('active');
     }
     if (
       !e.target.closest('#photoContextMenu') &&
@@ -3677,6 +3750,7 @@ function wireGlobalEvents() {
       if (!settingsPop.hidden) {
         settingsPop.hidden = true;
         settingsBtn.classList.remove('active');
+        if (importTplBtn) importTplBtn.classList.remove('active');
       }
       if (state.dragBox || state.cropDrag) {
         state.dragBox = null;
@@ -3833,103 +3907,71 @@ function wireGlobalEvents() {
   document.getElementById('btnThemeDay').onclick = () => applyTheme('day');
   document.getElementById('btnThemeNight').onclick = () => applyTheme('night');
 
-  // Page & Print Format (mm) Controls
-  const applyUpdatedPrintFormat = (patch, historyTag = 'PRINT_FORMAT_EDIT') => {
-    pushHistorySnapshot(historyTag);
-    const prev = resolvePrintFormat(state.project.meta);
-    const next = resolvePrintFormat({ ...prev, ...patch });
-    state.project.meta.printFormat = next;
-    persistPrintFormatGlobally(next);
-    syncSettingsPopoverControls();
-    scheduleSave();
-    renderDraftingStage();
-  };
+  // Company Excel Template (.xlsx) Offline Importer & Sheet Switcher
+  const tplFileInput = document.getElementById('fileImportExcelTemplate');
+  const tplDropzone = document.getElementById('excelTemplateDropzone');
+  const tplReplaceBtn = document.getElementById('btnReplaceExcelTemplate');
+  const tplClearBtn = document.getElementById('btnClearExcelTemplate');
+  const tplSheetSel = document.getElementById('selExcelTemplateSheet');
 
-  document.querySelectorAll('[data-paper-preset]').forEach((btn) => {
-    btn.onclick = () => {
-      const pid = btn.dataset.paperPreset;
-      const preset = PAPER_FORMAT_PRESETS[pid];
-      if (!preset) return;
-      applyUpdatedPrintFormat({
-        presetId: preset.id,
-        paperWidthMm: preset.paperWidthMm,
-        paperHeightMm: preset.paperHeightMm,
-        contentWidthMm: preset.contentWidthMm,
-        contentHeightMm: preset.contentHeightMm,
-        excelPaperCode: preset.excelPaperCode
-      });
-      showToast(`Đã áp dụng khổ in ${preset.label}`);
-    };
-  });
-
-  const commitNumericFormatFields = () => {
-    const cur = resolvePrintFormat(state.project.meta);
-    const pw = Number(document.getElementById('cfgPaperW').value) || cur.paperWidthMm;
-    const ph = Number(document.getElementById('cfgPaperH').value) || cur.paperHeightMm;
-    const cw = Number(document.getElementById('cfgContentW').value) || cur.contentWidthMm;
-    const ch = Number(document.getElementById('cfgContentH').value) || cur.contentHeightMm;
-    const mgRaw = Number(document.getElementById('cfgMarginMm').value);
-    const mg = Number.isFinite(mgRaw) ? mgRaw : cur.marginMm;
-
-    const matchedPreset = ['ISO_B4', 'JIS_B4', 'A3', 'A4'].find((k) => {
-      const p = PAPER_FORMAT_PRESETS[k];
-      return (
-        Math.max(pw, ph) === p.paperWidthMm &&
-        Math.min(pw, ph) === p.paperHeightMm &&
-        Math.max(cw, ch) === p.contentWidthMm &&
-        Math.min(cw, ch) === p.contentHeightMm
-      );
-    });
-
-    applyUpdatedPrintFormat({
-      presetId: matchedPreset || 'CUSTOM',
-      paperWidthMm: pw,
-      paperHeightMm: ph,
-      contentWidthMm: cw,
-      contentHeightMm: ch,
-      marginMm: mg
-    });
-  };
-
-  ['cfgPaperW', 'cfgPaperH', 'cfgContentW', 'cfgContentH', 'cfgMarginMm'].forEach((id) => {
-    const el = document.getElementById(id);
-    if (!el) return;
-    el.onchange = commitNumericFormatFields;
-    el.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter') {
+  if (tplDropzone && tplFileInput) {
+    tplDropzone.onclick = () => tplFileInput.click();
+    tplDropzone.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter' || ev.key === ' ') {
         ev.preventDefault();
-        el.blur();
-        commitNumericFormatFields();
+        tplFileInput.click();
       }
     });
-  });
-
-  document.getElementById('btnScaleNo').onclick = () => {
-    applyUpdatedPrintFormat({ scalingMode: 'NO_SCALING' });
-  };
-  document.getElementById('btnScaleFit').onclick = () => {
-    applyUpdatedPrintFormat({ scalingMode: 'FIT_ONE_PAGE' });
-  };
-  document.getElementById('chkPrintCenter').onchange = (e) => {
-    const v = Boolean(e.target.checked);
-    applyUpdatedPrintFormat({ centerHoriz: v, centerVert: v });
-  };
-  document.getElementById('btnResetPrintFormat').onclick = () => {
-    const p = PAPER_FORMAT_PRESETS.ISO_B4;
-    applyUpdatedPrintFormat({
-      presetId: 'ISO_B4',
-      paperWidthMm: p.paperWidthMm,
-      paperHeightMm: p.paperHeightMm,
-      contentWidthMm: p.contentWidthMm,
-      contentHeightMm: p.contentHeightMm,
-      marginMm: 0,
-      excelPaperCode: p.excelPaperCode,
-      scalingMode: 'NO_SCALING',
-      centerHoriz: true,
-      centerVert: true
+    tplDropzone.addEventListener('dragover', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      tplDropzone.classList.add('drag-over');
     });
-    showToast('Đã khôi phục chuẩn ISO B4 (353×250mm · Khung 305×216mm)');
-  };
+    tplDropzone.addEventListener('dragleave', () => tplDropzone.classList.remove('drag-over'));
+    tplDropzone.addEventListener('drop', async (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      tplDropzone.classList.remove('drag-over');
+      const f = [...(ev.dataTransfer?.files || [])].find((it) => /\.xlsx$/i.test(it.name));
+      if (f) await importCompanyExcelTemplateFile(f);
+      else showToast('Vui lòng kéo thả file Excel (.xlsx)');
+    });
+  }
+  if (tplReplaceBtn && tplFileInput) {
+    tplReplaceBtn.onclick = () => tplFileInput.click();
+  }
+  if (tplFileInput) {
+    tplFileInput.onchange = async (ev) => {
+      const f = ev.target.files?.[0];
+      if (f) await importCompanyExcelTemplateFile(f);
+      ev.target.value = '';
+    };
+  }
+  if (tplSheetSel) {
+    tplSheetSel.onchange = () => {
+      const picked = state.excelTemplateSheets?.[tplSheetSel.value];
+      if (!picked) return;
+      pushHistorySnapshot();
+      state.project.meta.excelTemplate = picked;
+      persistExcelTemplateGlobally(picked, state.excelTemplateSheets);
+      syncSettingsPopoverControls();
+      scheduleSave();
+      renderDraftingStage();
+      showToast(`Đã chuyển khung mẫu sang Sheet "${picked.sourceSheetName}"`);
+    };
+  }
+  if (tplClearBtn) {
+    tplClearBtn.onclick = () => {
+      pushHistorySnapshot();
+      state.project.meta.excelTemplate = null;
+      state.excelTemplateSheets = {};
+      persistExcelTemplateGlobally(null, {});
+      syncSettingsPopoverControls();
+      scheduleSave();
+      renderDraftingStage();
+      showToast('Đã gỡ khung Excel mẫu, quay về chuẩn ISO B4 mặc định');
+    };
+  }
 
   document.getElementById('btnResetLangOrder').onclick = () => {
     pushHistorySnapshot();
@@ -3987,10 +4029,10 @@ function wireGlobalEvents() {
   document.getElementById('btnDemoProject').onclick = async () => {
     settingsPop.hidden = true;
     pushHistorySnapshot();
-    const keepFmt = resolvePrintFormat(state.project?.meta);
+    const keepTpl = state.project?.meta?.excelTemplate || null;
     await saveGlobalLibraryFromProject(state.project);
     const demo = buildDemoPthLineProject();
-    demo.meta.printFormat = keepFmt;
+    demo.meta.excelTemplate = keepTpl;
     await applyGlobalLibraryToProject(demo);
     state.project = demo;
     state.assetPool = [];
@@ -3998,6 +4040,7 @@ function wireGlobalEvents() {
     state.activeStationId = null;
     state.selectedAnnot = null;
     ensureValidSelection();
+    syncExcelTemplateUi();
     scheduleSave();
     renderAll();
   };
@@ -4005,16 +4048,17 @@ function wireGlobalEvents() {
   document.getElementById('btnBlankProject').onclick = async () => {
     settingsPop.hidden = true;
     pushHistorySnapshot();
-    const keepFmt = resolvePrintFormat(state.project?.meta);
+    const keepTpl = state.project?.meta?.excelTemplate || null;
     await saveGlobalLibraryFromProject(state.project);
     const st1 = createStation('A1');
     const blank = createProject({ stations: [st1] });
-    blank.meta.printFormat = keepFmt;
+    blank.meta.excelTemplate = keepTpl;
     await applyGlobalLibraryToProject(blank);
     state.project = blank;
     state.activeStationId = st1.stationId;
     state.selectedAnnot = null;
     ensureValidSelection();
+    syncExcelTemplateUi();
     scheduleSave();
     renderAll();
   };
@@ -4158,7 +4202,11 @@ function wireGlobalEvents() {
     if (e.dataTransfer?.files?.length) {
       e.preventDefault();
       e.stopPropagation();
-      await ingestFilesToPool(e.dataTransfer.files, false);
+      const filesArr = [...e.dataTransfer.files];
+      const xlsxFile = filesArr.find((f) => /\.xlsx$/i.test(f.name || ''));
+      if (xlsxFile) await importCompanyExcelTemplateFile(xlsxFile);
+      const otherFiles = filesArr.filter((f) => !/\.xlsx$/i.test(f.name || ''));
+      if (otherFiles.length > 0) await ingestFilesToPool(otherFiles, false);
     }
   });
 
@@ -4208,7 +4256,15 @@ function wireGlobalEvents() {
     }
     if (e.dataTransfer?.files?.length) {
       e.preventDefault();
-      await ingestFilesToPool(e.dataTransfer.files, true);
+      const filesArr = [...e.dataTransfer.files];
+      const xlsxFile = filesArr.find((f) => /\.xlsx$/i.test(f.name || ''));
+      if (xlsxFile) {
+        await importCompanyExcelTemplateFile(xlsxFile);
+      }
+      const otherFiles = filesArr.filter((f) => !/\.xlsx$/i.test(f.name || ''));
+      if (otherFiles.length > 0) {
+        await ingestFilesToPool(otherFiles, true);
+      }
     }
   });
 
@@ -4526,10 +4582,10 @@ async function boot() {
 
   await hydratePoolsFromIdb();
 
-  let hadSavedPrintFmt = false;
+  let hadSavedExcelTpl = false;
   try {
     const saved = await loadActiveProject();
-    hadSavedPrintFmt = Boolean(saved?.meta?.printFormat);
+    hadSavedExcelTpl = Boolean(saved?.meta?.excelTemplate);
     state.project = saved ? reindexProject(saved) : buildDemoPthLineProject();
   } catch {
     state.project = buildDemoPthLineProject();
@@ -4537,12 +4593,14 @@ async function boot() {
 
   seedAssetPoolFromProjectIfEmpty(state.project);
   state.project.meta.langOrder = resolveActiveLangOrder(state.project.meta);
-  const globalFmt = loadGlobalPrintFormatIfAny();
-  if (globalFmt && !hadSavedPrintFmt) {
-    state.project.meta.printFormat = resolvePrintFormat(globalFmt);
-  } else {
-    state.project.meta.printFormat = resolvePrintFormat(state.project.meta);
+  const globalTplBundle = loadGlobalExcelTemplateIfAny();
+  if (globalTplBundle?.activeProfile) {
+    state.excelTemplateSheets = globalTplBundle.profilesBySheet || {};
+    if (!hadSavedExcelTpl) {
+      state.project.meta.excelTemplate = globalTplBundle.activeProfile;
+    }
   }
+  syncExcelTemplateUi();
   syncDynamicPrintCss();
   ensureValidSelection();
   renderAll();

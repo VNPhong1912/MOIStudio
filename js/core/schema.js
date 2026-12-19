@@ -141,6 +141,146 @@ export function resolvePrintFormat(metaOrFormat = null) {
   };
 }
 
+/**
+ * Unified Excel Sheet Frame & Print Metrics resolver:
+ * - When the user has imported their company `.xlsx` template (`meta.excelTemplate`), returns 100% exact
+ *   column widths (A..S), row heights (1..N), Normal Font 0 MDW, Print_Area, pageSetup, margins & TextBox style.
+ * - Otherwise falls back seamlessly to the calibrated built-in ISO B4 (`A1:S55`) profile.
+ */
+export function resolveSheetTemplateMetrics(meta = null) {
+  const rawTpl = meta?.excelTemplate || null;
+  if (rawTpl && Array.isArray(rawTpl.colWidthsChars) && rawTpl.colWidthsChars.length === 19) {
+    const colWidthsChars = rawTpl.colWidthsChars.map((w) => Math.max(0.5, Number(w) || 8.43));
+    const mdwPx = Math.max(5, Number(rawTpl.normalFont?.mdwPx) || 7);
+    const colWidthsPt =
+      Array.isArray(rawTpl.colWidthsPt) && rawTpl.colWidthsPt.length === 19
+        ? rawTpl.colWidthsPt.map((p) => Math.max(4, Number(p) || 40))
+        : colWidthsChars.map((w) => Number((w * mdwPx * 0.75).toFixed(3)));
+    const totalWidthPt = Number(colWidthsPt.reduce((a, b) => a + b, 0).toFixed(2));
+
+    const totalRows = Math.max(25, Math.min(90, Number(rawTpl.totalRows) || 55));
+    const signoffRow = Math.max(24, Math.min(totalRows, Number(rawTpl.signoffRow) || (totalRows === 56 ? 55 : totalRows)));
+    const rowHeightsPt =
+      Array.isArray(rawTpl.rowHeightsPt) && rawTpl.rowHeightsPt.length >= signoffRow
+        ? rawTpl.rowHeightsPt.slice(0, totalRows).map((h) => Math.max(4, Number(h) || 12))
+        : new Array(totalRows).fill(12);
+    const headerRowsPt = rowHeightsPt.slice(0, 6);
+    const bodyRowsPt = rowHeightsPt.slice(6, signoffRow - 1);
+    const signoffRowHtPt = rowHeightsPt[signoffRow - 1] || 17;
+    const trailingBlankRows = totalRows > signoffRow ? rowHeightsPt.slice(signoffRow) : [];
+    const bodyTotalPt = Number(bodyRowsPt.reduce((a, b) => a + b, 0).toFixed(2));
+    const totalHeightPt = Number(rowHeightsPt.reduce((a, b) => a + b, 0).toFixed(2));
+    const tblRowHtPt = Math.max(10, Math.min(20, Number(rawTpl.tblRowHtPt) || 13.8));
+    const aspect = Number((totalWidthPt / Math.max(1, totalHeightPt)).toFixed(4));
+
+    return {
+      hasCustomTemplate: true,
+      sourceFileName: rawTpl.sourceFileName || 'company_template.xlsx',
+      sourceSheetName: rawTpl.sourceSheetName || 'Sheet1',
+      paperName: rawTpl.paperName || 'Excel Template',
+      totalCols: 19,
+      totalRows,
+      signoffRow,
+      trailingBlankRows,
+      printAreaRef: rawTpl.printAreaRef || `$A$1:$S$${totalRows}`,
+      normalFont: rawTpl.normalFont || {
+        name: 'Times New Roman',
+        sizePt: 11,
+        mdwPx: 7,
+        rawXml: '<font><sz val="11"/><name val="Times New Roman"/></font>'
+      },
+      sheetFormatPr: rawTpl.sheetFormatPr || null,
+      colWidthsChars,
+      colWidthsPt,
+      totalWidthPt,
+      rowHeightsPt,
+      headerRowsPt,
+      bodyRowsPt,
+      bodyTotalPt,
+      signoffRowHtPt,
+      tblRowHtPt,
+      totalHeightPt,
+      aspect,
+      fitToPage: Boolean(rawTpl.fitToPage),
+      printOptions: rawTpl.printOptions || { horizontalCentered: true, verticalCentered: true },
+      pageMargins: rawTpl.pageMargins || { left: 0, right: 0, top: 0, bottom: 0, header: 0, footer: 0 },
+      pageSetup: rawTpl.pageSetup || {
+        paperSize: 42,
+        orientation: 'landscape',
+        scale: 100,
+        fitToWidth: 1,
+        fitToHeight: 1,
+        attrs: { paperSize: '42', orientation: 'landscape', scale: '100' }
+      },
+      textBoxStyle: rawTpl.textBoxStyle || null,
+      textBoxBaseFontPt: Math.max(8, Math.min(13, Number(rawTpl.textBoxStyle?.fontSizePt) || 11))
+    };
+  }
+
+  const fmt = resolvePrintFormat(meta);
+  const colWidthsChars = new Array(19).fill(fmt.colWidthChars);
+  const colWidthsPt = new Array(19).fill(fmt.colWidthPt);
+  const headerRowsPt = [16.5, 16.5, 14.0, 14.0, 14.0, 14.0];
+  const signoffRowHtPt = 17.0;
+  const fixedChromePt = 106.0;
+  const bodyTotalPt = Math.max(220, Number((fmt.totalHeightPt - fixedChromePt).toFixed(2)));
+  const perBodyRowPt = Number((bodyTotalPt / 48).toFixed(2));
+  const bodyRowsPt = new Array(48).fill(perBodyRowPt);
+  const rowHeightsPt = [...headerRowsPt, ...bodyRowsPt, signoffRowHtPt];
+  const marginIn = Number(((fmt.marginMm || 0) / 25.4).toFixed(3));
+  const fitToPage = fmt.scalingMode === 'FIT_ONE_PAGE';
+  const paperCode = fmt.excelPaperCode || 42;
+  const pageSetupAttrs = fitToPage
+    ? { paperSize: String(paperCode), orientation: 'landscape', fitToWidth: '1', fitToHeight: '1' }
+    : { paperSize: String(paperCode), orientation: 'landscape', scale: '100' };
+
+  return {
+    hasCustomTemplate: false,
+    sourceFileName: '',
+    sourceSheetName: '',
+    paperName: `${fmt.paperWidthMm}×${fmt.paperHeightMm}mm`,
+    totalCols: 19,
+    totalRows: 55,
+    signoffRow: 55,
+    trailingBlankRows: [],
+    printAreaRef: '$A$1:$S$55',
+    normalFont: {
+      name: 'Times New Roman',
+      sizePt: 11,
+      mdwPx: 7,
+      rawXml: '<font><sz val="11"/><name val="Times New Roman"/></font>'
+    },
+    sheetFormatPr: null,
+    colWidthsChars,
+    colWidthsPt,
+    totalWidthPt: fmt.totalWidthPt,
+    rowHeightsPt,
+    headerRowsPt,
+    bodyRowsPt,
+    bodyTotalPt,
+    signoffRowHtPt,
+    tblRowHtPt: 13.8,
+    totalHeightPt: fmt.totalHeightPt,
+    aspect: Number((fmt.paperWidthMm / Math.max(1, fmt.paperHeightMm)).toFixed(4)),
+    fitToPage,
+    printOptions: {
+      horizontalCentered: fmt.centerHoriz !== false,
+      verticalCentered: fmt.centerVert !== false
+    },
+    pageMargins: { left: marginIn, right: marginIn, top: marginIn, bottom: marginIn, header: 0, footer: 0 },
+    pageSetup: {
+      paperSize: paperCode,
+      orientation: 'landscape',
+      scale: 100,
+      fitToWidth: 1,
+      fitToHeight: 1,
+      attrs: pageSetupAttrs
+    },
+    textBoxStyle: null,
+    textBoxBaseFontPt: 11
+  };
+}
+
 export function createProject(overrides = {}) {
   const today = new Date().toISOString().slice(0, 10).replace(/-/g, '/');
   const project = {
@@ -169,6 +309,7 @@ export function createProject(overrides = {}) {
       },
       fontFamily: 'Times New Roman',
       fontSizePt: 11,
+      excelTemplate: null,
       brandText: 'LITEON®',
       brandLogoDataUrl: '',
       complianceIcons: {
