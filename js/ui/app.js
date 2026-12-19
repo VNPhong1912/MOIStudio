@@ -2054,7 +2054,7 @@ function renderBottomPillBar() {
         const grpLabel = stp.stepNo > 0 ? `#${stp.stepNo}` : 'OK/NG';
         return `
           <div class="pill-group-capsule" data-drop-step="${stp.stepId}">
-            <span class="pill-group-num">${grpLabel}</span>
+            <span class="pill-group-num" draggable="true" data-drag-whole-step="${stp.stepId}" title="Kéo giữ đè 0.43s lên Step khác để gộp cả cụm (VD: gộp OK/NG vào nhóm chính)">${grpLabel}</span>
             ${stp.subItems.map(renderPill).join('')}
           </div>
         `;
@@ -2119,6 +2119,28 @@ function renderBottomPillBar() {
       e.dataTransfer.setData('text/plain', subId);
     };
     pillEl.ondragend = () => {
+      clearPillTimers();
+      state.dragPayload = null;
+      track.querySelectorAll('.merge-dwell-active').forEach((el) => el.classList.remove('merge-dwell-active'));
+    };
+  });
+
+  track.querySelectorAll('[data-drag-whole-step]').forEach((grpHandle) => {
+    const stepId = grpHandle.dataset.dragWholeStep;
+    grpHandle.style.cursor = 'grab';
+    grpHandle.ondragstart = (e) => {
+      e.stopPropagation();
+      state.dragPayload = {
+        kind: 'STATION_PILL',
+        stationId: station.stationId,
+        stepId,
+        subId: null,
+        wholeStep: true
+      };
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', stepId);
+    };
+    grpHandle.ondragend = () => {
       clearPillTimers();
       state.dragPayload = null;
       track.querySelectorAll('.merge-dwell-active').forEach((el) => el.classList.remove('merge-dwell-active'));
@@ -2192,12 +2214,13 @@ function renderBottomPillBar() {
           if (!srcStep || !dstStep) return;
 
           pushHistorySnapshot();
-          if (srcStep.subItems.length > 1) {
+          if (!p.wholeStep && srcStep.subItems.length > 1 && p.subId) {
             const subIdx = srcStep.subItems.findIndex((m) => m.subId === p.subId);
             if (subIdx >= 0) {
               const [movedSub] = srcStep.subItems.splice(subIdx, 1);
               if (!isOkNgRole(movedSub.role)) movedSub.role = 'CHAINED_ACTION';
               dstStep.subItems.push(movedSub);
+              dstStep.manualTextOverride = null;
               reindexStation(station);
               state.activeStepId = dstStep.stepId;
               state.activeSubId = movedSub.subId;
@@ -2205,6 +2228,7 @@ function renderBottomPillBar() {
           } else {
             mergeStepIntoTarget(station, p.stepId, targetStepId);
             state.activeStepId = dstStep.stepId;
+            state.activeSubId = dstStep.subItems?.[0]?.subId || null;
           }
           scheduleSave();
           renderAll();
@@ -2961,20 +2985,26 @@ function renderDraftingStage() {
 
     let canvasDwellTimer = null;
     let canvasMergeArmed = false;
+    const isCanvasDroppable = (p) =>
+      p &&
+      (p.kind === 'POOL_ASSET' ||
+        p.kind === 'CLIPBOARD_ITEM' ||
+        (p.kind === 'STATION_PILL' && p.stepId !== stp.stepId));
+
     cvs.addEventListener('dragenter', (ev) => {
       const p = state.dragPayload;
-      if (!p || (p.kind !== 'POOL_ASSET' && p.kind !== 'CLIPBOARD_ITEM')) return;
+      if (!isCanvasDroppable(p)) return;
       ev.preventDefault();
       clearTimeout(canvasDwellTimer);
       canvasMergeArmed = false;
       canvasDwellTimer = setTimeout(() => {
         canvasMergeArmed = true;
         cvs.classList.add('merge-target-glow');
-      }, 450);
+      }, 420);
     });
     cvs.addEventListener('dragover', (ev) => {
       const p = state.dragPayload;
-      if (!p || (p.kind !== 'POOL_ASSET' && p.kind !== 'CLIPBOARD_ITEM')) return;
+      if (!isCanvasDroppable(p)) return;
       ev.preventDefault();
     });
     cvs.addEventListener('dragleave', () => {
@@ -2984,7 +3014,7 @@ function renderDraftingStage() {
     });
     cvs.addEventListener('drop', (ev) => {
       const p = state.dragPayload;
-      if (!p || (p.kind !== 'POOL_ASSET' && p.kind !== 'CLIPBOARD_ITEM')) return;
+      if (!isCanvasDroppable(p)) return;
       ev.preventDefault();
       ev.stopPropagation();
       clearTimeout(canvasDwellTimer);
@@ -3000,6 +3030,30 @@ function renderDraftingStage() {
       } else if (p.kind === 'CLIPBOARD_ITEM') {
         const clip = state.clipboardVault.find((c) => c.clipId === p.clipId);
         pasteClipboardItem(clip, mergeTarget);
+      } else if (p.kind === 'STATION_PILL' && p.stepId !== stp.stepId) {
+        // Dropping a bottom pill (or OK/NG group!) directly onto a photo on the B4 sheet merges it into this Step!
+        const srcStep = station.steps.find((s) => s.stepId === p.stepId);
+        if (!srcStep) return;
+        pushHistorySnapshot();
+        if (!p.wholeStep && srcStep.subItems.length > 1 && p.subId) {
+          const subIdx = srcStep.subItems.findIndex((m) => m.subId === p.subId);
+          if (subIdx >= 0) {
+            const [movedSub] = srcStep.subItems.splice(subIdx, 1);
+            if (!isOkNgRole(movedSub.role)) movedSub.role = 'CHAINED_ACTION';
+            stp.subItems.push(movedSub);
+            stp.manualTextOverride = null;
+            reindexStation(station);
+            state.activeStepId = stp.stepId;
+            state.activeSubId = movedSub.subId;
+          }
+        } else {
+          mergeStepIntoTarget(station, p.stepId, stp.stepId);
+          state.activeStepId = stp.stepId;
+          state.activeSubId = stp.subItems?.[0]?.subId || null;
+        }
+        scheduleSave();
+        renderAll();
+        showToast('Đã nhóm vào cụm chính (TextBox phủ bên dưới)');
       }
     });
 

@@ -303,9 +303,10 @@ export function buildDemoPthLineProject() {
     { role: 'NG_SAMPLE', params: { toolName: '' } }
   );
 
-  // Clear default tool on Input demo so user also sees clean full workspace vs BOM table
+  // Clear default tool on Input demo so user also sees clean full workspace vs BOM table;
+  // keep OK/NG as a standalone pure-photo cell next to Step 1 (ready to drag-group into Step 1 anytime!)
   subIn11.params.toolName = '';
-  stInput.steps.push(createStep([subIn11, subIn12, subInOk, subInNg]));
+  stInput.steps.push(createStep([subIn11, subIn12]), createStep([subInOk, subInNg]));
 
   // Station 2: HI1 (DIP1)
   const stHi1 = createStation('HI1', {

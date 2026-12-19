@@ -166,7 +166,11 @@ export function reindexStation(station) {
 
   station.steps.forEach((stp) => {
     const mainSubs = stp.subItems.filter((sub) => !isOkNgRole(sub.role));
-    const okNgSubs = stp.subItems.filter((sub) => isOkNgRole(sub.role));
+    const okNgSubs = stp.subItems
+      .filter((sub) => isOkNgRole(sub.role))
+      .sort((a, b) => (a.role === 'OK_SAMPLE' ? 0 : 1) - (b.role === 'OK_SAMPLE' ? 0 : 1));
+    // Keep main action photos ordered first and grouped OK/NG photos right after them inside the Step
+    stp.subItems = [...mainSubs, ...okNgSubs];
     const stepNo = mainSubs.length > 0 ? ++mainStepCounter : 0;
     stp.stepNo = stepNo;
 

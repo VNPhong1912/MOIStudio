@@ -110,12 +110,32 @@ test('Corner badge rules: 1 image -> STEP X only; >=2 images -> STEP X + P.X.1 o
   assert.ok(comp.instructionsByLang.vi.includes('(P.1.2)'));
   assert.ok(!comp.instructionsByLang.vi.includes('(OK)'));
 
-  // Layout solver must separate OK/NG into right comparison column without TextBox
+  // Grouped OK/NG inside Step 1 -> Step 1's Floating TextBox stretches underneath BOTH P.1.1..P.1.2 AND the OK/NG cell!
   const pages = solveStationPages(st, proj);
   assert.equal(pages[0].clusters.length, 1);
   assert.equal(pages[0].clusters[0].photoRects.length, 2);
   assert.equal(pages[0].okNgRects.length, 2);
-  assert.ok(pages[0].okNgRects[0].rect.x > pages[0].clusters[0].textBoxRect.x + pages[0].clusters[0].textBoxRect.w);
+  const tbGrouped = pages[0].clusters[0].textBoxRect;
+  const okCellGrouped = pages[0].okNgCells[0].cellRect;
+  assert.ok(
+    Math.abs(tbGrouped.x + tbGrouped.w - (okCellGrouped.x + okCellGrouped.w)) < 1e-6,
+    'When OK/NG is grouped into a main Step, main Step TextBox must span beneath the OK/NG cell'
+  );
+  for (const refItem of pages[0].okNgRects) {
+    assert.ok(refItem.rect.y + refItem.rect.h <= tbGrouped.y + 1e-6, 'OK/NG photo slot must sit cleanly above the spanned TextBox');
+  }
+
+  // Split OK & NG back out as standalone OK/NG items -> standalone OK/NG cell has NO TextBox underneath!
+  splitSubMediaToNewStep(proj, st.stationId, st.steps[0].stepId, rOk.sub.subId);
+  splitSubMediaToNewStep(proj, st.stationId, st.steps[0].stepId, rNg.sub.subId);
+  const pagesStandalone = solveStationPages(st, proj);
+  assert.equal(pagesStandalone[0].clusters.length, 1);
+  assert.equal(pagesStandalone[0].okNgCells.length, 1);
+  const tbStandalone = pagesStandalone[0].clusters[0].textBoxRect;
+  assert.ok(
+    pagesStandalone[0].okNgCells[0].cellRect.x > tbStandalone.x + tbStandalone.w,
+    'Standalone OK/NG cell must sit outside Step 1 TextBox with zero TextBox underneath'
+  );
 });
 
 // 2. Conditional Tools & BOM Table Hiding (A2 specification)
@@ -299,13 +319,13 @@ test('Preserve 1:1 square photo proportions (zero squishing), pack up to 10 clus
   const pgSingle = solveStationPages(stSingle, projSingle)[0];
 
   const slotsToCheck = [
-    { rect: pgSingle.clusters[0].photoRects[0].rect, wsStart: pgSingle.workspaceStartRow, wsEnd: pgSingle.workspaceEndRow },
-    { rect: pgsMix[0].clusters[0].photoRects[0].rect, wsStart: pgsMix[0].workspaceStartRow, wsEnd: pgsMix[0].workspaceEndRow },
-    { rect: pgsMix[0].okNgRects[0].rect, wsStart: pgsMix[0].workspaceStartRow, wsEnd: pgsMix[0].workspaceEndRow }
+    { rect: pgSingle.clusters[0].photoRects[0].rect, wsStart: pgSingle.workspaceStartRow, wsEnd: pgSingle.workspaceEndRow, rowHt: pgSingle.wsRowHeightPt },
+    { rect: pgsMix[0].clusters[0].photoRects[0].rect, wsStart: pgsMix[0].workspaceStartRow, wsEnd: pgsMix[0].workspaceEndRow, rowHt: pgsMix[0].wsRowHeightPt },
+    { rect: pgsMix[0].okNgRects[0].rect, wsStart: pgsMix[0].workspaceStartRow, wsEnd: pgsMix[0].workspaceEndRow, rowHt: pgsMix[0].wsRowHeightPt }
   ];
 
   for (const sl of slotsToCheck) {
-    const bake = computeIsotropicSlotBakeSize(sl.rect, sl.wsStart, sl.wsEnd);
+    const bake = computeIsotropicSlotBakeSize(sl.rect, sl.wsStart, sl.wsEnd, sl.rowHt);
     const drawn = computeSubMediaDrawRect({ x: 0, y: 0, w: bake.widthPx, h: bake.heightPx }, 900, 900);
     // Physical width & height in Excel points of the drawn 900x900 square photo
     const physDrawnWPt = (drawn.drawW / bake.widthPx) * bake.picWPt;
@@ -520,6 +540,48 @@ test('Grouping steps never resizes/deforms photos (0% delta), merges/stretches T
     const r = afterDeletedTb.clusters[0].photoRects[i].rect;
     assert.ok(Math.abs(r.w - beforeRects[i].w) < 1e-9 && Math.abs(r.h - beforeRects[i].h) < 1e-9);
   }
+});
+
+// 13. Sequential 1..5 Single-Row Maximized Layout & 6..10 Left-to-Right Two-Row Layout + Compact TextBoxes
+test('Keep 1..5 slots in 1 maximized horizontal row with compact TextBoxes, and start Row 2 left-to-right from the 6th slot', () => {
+  // 4 photos MUST stay in 1 single horizontal row (not 2x2!) with large photos and compact TextBoxes
+  const st4 = createStation('A4');
+  const proj4 = createProject({ stations: [st4] });
+  for (let k = 0; k < 4; k += 1) {
+    addImageToStation(proj4, st4.stationId, { naturalWidth: 1000, naturalHeight: 800 });
+  }
+  const pg4 = solveStationPages(st4, proj4)[0];
+  assert.equal(pg4.clusters.length, 4);
+  const yRow0 = pg4.clusters[0].photoRects[0].rect.y;
+  for (let k = 0; k < 4; k += 1) {
+    const pr = pg4.clusters[k].photoRects[0].rect;
+    const tb = pg4.clusters[k].textBoxRect;
+    assert.equal(pr.y, yRow0, 'All 4 photos must sit on 1 single horizontal row');
+    assert.ok(pr.h >= 0.45, `Expected large photo height >= 0.45 on 4-photo single row, got ${pr.h}`);
+    assert.ok(tb.h < pr.h * 0.45, `Expected compact TextBox height << photo height, got tb.h=${tb.h}, pr.h=${pr.h}`);
+    if (k > 0) {
+      assert.ok(pr.x > pg4.clusters[k - 1].photoRects[0].rect.x, 'Photos 1..4 must run strictly left-to-right');
+    }
+  }
+
+  // 7 photos: 1..5 on Row 1 left-to-right; 6..7 on Row 2 strictly left-to-right starting at col 0!
+  const st7 = createStation('A7');
+  const proj7 = createProject({ stations: [st7] });
+  for (let k = 0; k < 7; k += 1) {
+    addImageToStation(proj7, st7.stationId, { naturalWidth: 1000, naturalHeight: 800 });
+  }
+  const pg7 = solveStationPages(st7, proj7)[0];
+  assert.equal(pg7.clusters.length, 7);
+  const r1Y = pg7.clusters[0].photoRects[0].rect.y;
+  const r2Y = pg7.clusters[5].photoRects[0].rect.y;
+  assert.ok(r2Y > r1Y, '6th photo must start Row 2');
+  for (let k = 0; k < 5; k += 1) {
+    assert.equal(pg7.clusters[k].photoRects[0].rect.y, r1Y, `Photo ${k + 1} must be on Row 1`);
+  }
+  assert.equal(pg7.clusters[5].photoRects[0].rect.y, r2Y);
+  assert.equal(pg7.clusters[6].photoRects[0].rect.y, r2Y);
+  assert.ok(Math.abs(pg7.clusters[5].photoRects[0].rect.x - pg7.clusters[0].photoRects[0].rect.x) < 1e-9, '6th photo must align with Col 1');
+  assert.ok(Math.abs(pg7.clusters[6].photoRects[0].rect.x - pg7.clusters[1].photoRects[0].rect.x) < 1e-9, '7th photo must align with Col 2');
 });
 
 console.log(`\nALL ${passed} ISO B4 A1:S54 SUITES PASSED CLEANLY!`);

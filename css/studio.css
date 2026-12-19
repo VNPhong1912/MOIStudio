@@ -2386,12 +2386,13 @@ dialog.lib-window::backdrop {
 }
 body.standalone-lib-page { overflow: hidden; display: flex; flex-direction: column; }
 
-/* ================= ISO B4 PRINT RULES ================= */
+/* ================= ISO B4 SINGLE-PAGE EDGE-TO-EDGE PRINT RULES ================= */
 @media print {
   @page {
     size: 353mm 250mm;
-    margin: 5mm;
+    margin: 0mm;
   }
+  html,
   body,
   .spatial-viewport,
   .workspace-body,
@@ -2401,6 +2402,7 @@ body.standalone-lib-page { overflow: hidden; display: flex; flex-direction: colu
     height: auto !important;
     width: auto !important;
     display: block !important;
+    margin: 0 !important;
     padding: 0 !important;
   }
   .top-plane,
@@ -2412,6 +2414,7 @@ body.standalone-lib-page { overflow: hidden; display: flex; flex-direction: colu
   .pro-dd-portal,
   .floating-sheet-loc-popup,
   .studio-toast,
+  .moi-tb-del-btn,
   dialog.lib-window {
     display: none !important;
   }
@@ -2419,19 +2422,35 @@ body.standalone-lib-page { overflow: hidden; display: flex; flex-direction: colu
   .drafting-stage {
     padding: 0 !important;
     margin: 0 !important;
+    gap: 0 !important;
     background: #ffffff !important;
     overflow: visible !important;
+    display: block !important;
   }
   .moi-sheet-scaler {
-    width: auto !important;
-    height: auto !important;
+    width: 353mm !important;
+    height: 250mm !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    overflow: hidden !important;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    page-break-after: always;
+    break-after: page;
+  }
+  .moi-sheet-scaler:last-child {
+    page-break-after: auto;
+    break-after: auto;
   }
   .moi-sheet {
     box-shadow: none !important;
-    width: 100% !important;
-    transform: none !important;
+    width: 1120px !important;
+    height: 793px !important;
+    min-height: 793px !important;
+    max-height: 793px !important;
+    transform-origin: center center !important;
+    transform: scale(1.16) !important;
     margin: 0 !important;
-    page-break-after: always;
-    break-after: page;
   }
 }
