@@ -75,6 +75,7 @@ import {
   drawHeaderRightPpeIcons
 } from '../export/imageBaker.js';
 import { exportProjectToXlsx } from '../export/xlsxExporter.js';
+import { exportLineBalanceToXlsx } from '../export/lineBalanceExporter.js';
 import { parseXlsxTemplateBytes } from '../export/xlsxTemplateParser.js';
 import { LibraryWindowController, LIB_SYNC_CHANNEL } from './libraryWindow.js';
 
@@ -4111,6 +4112,22 @@ function wireGlobalEvents() {
   document.getElementById('btnPrintPdf').onclick = () => {
     settingsPop.hidden = true;
     window.print();
+  };
+
+  document.getElementById('btnExportLineBalance').onclick = async () => {
+    const btn = document.getElementById('btnExportLineBalance');
+    btn.disabled = true;
+    try {
+      const { metrics } = await exportLineBalanceToXlsx(state.project);
+      showToast(
+        `Đã xuất Line Balance (LOB ${metrics.lobPercent}% · UPH ${metrics.lineUph} · BN: ${metrics.bottleneckStationCode})`
+      );
+    } catch (err) {
+      console.error('Line balance export failed:', err);
+      showToast(`Lỗi xuất Line Balance: ${err.message || err}`);
+    } finally {
+      btn.disabled = false;
+    }
   };
 
   document.getElementById('btnExportXlsx').onclick = async () => {

@@ -147,7 +147,7 @@ async function deflateRawBytes(u8) {
   }
 }
 
-async function buildZipBlob(entries) {
+export async function buildZipBlob(entries) {
   const enc = new TextEncoder();
   const localParts = [];
   const centralParts = [];

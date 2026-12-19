@@ -84,19 +84,23 @@ export function computeStationMetrics(station, project) {
   };
 }
 
-export function computeLineBalance(project) {
+export function computeLineBalance(project, options = {}) {
   const taktTimeSec = Number(project?.meta?.taktTimeSec) > 0 ? Number(project.meta.taktTimeSec) : 20;
+  const lineEfficiency =
+    Number(options.lineEfficiency) > 0 && Number(options.lineEfficiency) <= 1
+      ? Number(options.lineEfficiency)
+      : 0.85;
   const stations = (project?.stations || []).map((st) => computeStationMetrics(st, project));
 
   let bottleneckCtSec = 0;
   let bottleneckStationId = null;
   let bottleneckStationCode = '-';
-  let sumCtPerHc = 0;
+  let totalWorkContentSec = 0;
   let totalHc = 0;
 
   for (const st of stations) {
     totalHc += st.hc;
-    sumCtPerHc += st.ctPerHcSec;
+    totalWorkContentSec += st.effectiveCtSec;
     if (st.ctPerHcSec > bottleneckCtSec) {
       bottleneckCtSec = st.ctPerHcSec;
       bottleneckStationId = st.stationId;
@@ -104,34 +108,65 @@ export function computeLineBalance(project) {
     }
   }
 
-  const activeStations = stations.filter((s) => s.ctPerHcSec > 0);
-  const nActive = activeStations.length;
+  totalWorkContentSec = Number(totalWorkContentSec.toFixed(2));
+  bottleneckCtSec = Number(bottleneckCtSec.toFixed(2));
+
+  // EMS IE HC-Weighted Standard: LOB% = SUM(Total Work Content) / (Total OP * Bottleneck C.T.)
   const lobPercent =
-    nActive > 0 && bottleneckCtSec > 0
-      ? Number(((sumCtPerHc / (nActive * bottleneckCtSec)) * 100).toFixed(1))
+    totalHc > 0 && bottleneckCtSec > 0
+      ? Number(((totalWorkContentSec / (totalHc * bottleneckCtSec)) * 100).toFixed(1))
       : 0;
+  const balanceLossPercent =
+    lobPercent > 0 ? Number(Math.max(0, 100 - lobPercent).toFixed(1)) : 0;
 
   const lineUph = bottleneckCtSec > 0 ? Math.floor(3600 / bottleneckCtSec) : 0;
+  const effectiveLineUph = Math.round(lineUph * lineEfficiency);
   const targetUph = taktTimeSec > 0 ? Math.floor(3600 / taktTimeSec) : 0;
+  const upph = totalHc > 0 && lineUph > 0 ? Number((lineUph / totalHc).toFixed(2)) : 0;
+  const theoreticalMinHc = taktTimeSec > 0 && totalWorkContentSec > 0 ? Math.ceil(totalWorkContentSec / taktTimeSec) : 0;
 
-  const enrichedStations = stations.map((st) => ({
-    ...st,
-    isBottleneck: st.ctPerHcSec > 0 && st.stationId === bottleneckStationId,
-    exceedsTakt: st.ctPerHcSec > taktTimeSec,
-    loadRatioPercent:
-      bottleneckCtSec > 0 ? Number(((st.ctPerHcSec / bottleneckCtSec) * 100).toFixed(1)) : 0
-  }));
+  let totalLossTimeSec = 0;
+  const enrichedStations = stations.map((st) => {
+    const lossTimeSec =
+      st.ctPerHcSec > 0 && bottleneckCtSec > 0
+        ? Number((Math.max(0, bottleneckCtSec - st.ctPerHcSec) * st.hc).toFixed(2))
+        : 0;
+    totalLossTimeSec += lossTimeSec;
+    return {
+      ...st,
+      lossTimeSec,
+      isBottleneck: st.ctPerHcSec > 0 && st.stationId === bottleneckStationId,
+      exceedsTakt: st.ctPerHcSec > taktTimeSec,
+      loadRatioPercent:
+        bottleneckCtSec > 0 ? Number(((st.ctPerHcSec / bottleneckCtSec) * 100).toFixed(1)) : 0
+    };
+  });
 
   return {
     taktTimeSec,
     targetUph,
+    lineEfficiency,
     stationCount: stations.length,
     totalHc,
-    bottleneckCtSec: Number(bottleneckCtSec.toFixed(2)),
+    totalWorkContentSec,
+    totalLossTimeSec: Number(totalLossTimeSec.toFixed(2)),
+    theoreticalMinHc,
+    bottleneckCtSec,
     bottleneckStationId,
     bottleneckStationCode,
     lineUph,
+    effectiveLineUph,
+    upph,
     lobPercent,
+    balanceLossPercent,
+    shiftOutputs: {
+      h8Raw: lineUph * 8,
+      h8Eff: Math.round(lineUph * 8 * lineEfficiency),
+      h10Raw: lineUph * 10,
+      h10Eff: Math.round(lineUph * 10 * lineEfficiency),
+      h11Raw: lineUph * 11,
+      h11Eff: Math.round(lineUph * 11 * lineEfficiency)
+    },
     stations: enrichedStations
   };
 }

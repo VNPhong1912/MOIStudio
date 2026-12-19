@@ -41,8 +41,12 @@ import {
   aggregateStationBomAndTools
 } from '../js/core/bomAggregator.js';
 import {
-  computeStepCtSec
+  computeStepCtSec,
+  computeLineBalance
 } from '../js/core/lineBalance.js';
+import {
+  buildLineBalanceWorkbookEntries
+} from '../js/export/lineBalanceExporter.js';
 import {
   solveStationPages,
   solveTextBoxFit,
@@ -698,6 +702,54 @@ test('Company .xlsx template with non-uniform A..S columns & 56 rows preserves 1
   const drawn = computeSubMediaDrawRect({ x: 0, y: 0, w: bake.widthPx, h: bake.heightPx }, 1000, 1000);
   const physAspect = ((drawn.drawW / bake.widthPx) * bake.picWPt) / ((drawn.drawH / bake.heightPx) * bake.picHPt);
   assert.ok(Math.abs(physAspect - 1.0) < 0.008, `1:1 square photo deformed on uneven template columns: ${physAspect}`);
+});
+
+// 16. HC-Weighted Line Balance Math & 2-Sheet Formula + Native Chart .xlsx Generation
+test('Compute exact HC-weighted LOB%, UPPH, Shift Capacity, and build 2-sheet formula + chart Line Balance workbook', () => {
+  const st1 = createStation('ASSY1');
+  st1.hc = 2;
+  st1.ctManualSec = 40; // Eff CT = 40 / 2 = 20s (Bottleneck)
+  const st2 = createStation('TEST1');
+  st2.hc = 1;
+  st2.ctManualSec = 15; // Eff CT = 15 / 1 = 15s (Loss = 5s)
+  const proj = createProject({ stations: [st1, st2], meta: { taktTimeSec: 18 } });
+  addImageToStation(proj, st1.stationId, { naturalWidth: 800, naturalHeight: 600 });
+  addImageToStation(proj, st2.stationId, { naturalWidth: 800, naturalHeight: 600 });
+
+  const lb = computeLineBalance(proj, { lineEfficiency: 0.85 });
+  assert.equal(lb.totalHc, 3);
+  assert.equal(lb.totalWorkContentSec, 55);
+  assert.equal(lb.bottleneckCtSec, 20);
+  assert.equal(lb.bottleneckStationCode, 'ASSY1');
+  assert.equal(lb.lobPercent, 91.7);
+  assert.equal(lb.balanceLossPercent, 8.3);
+  assert.equal(lb.totalLossTimeSec, 5);
+  assert.equal(lb.lineUph, 180);
+  assert.equal(lb.upph, 60);
+  assert.equal(lb.shiftOutputs.h8Eff, 1224);
+  assert.equal(lb.shiftOutputs.h10Eff, 1530);
+  assert.equal(lb.shiftOutputs.h11Eff, 1683);
+
+  const built = buildLineBalanceWorkbookEntries(proj, { lineEfficiency: 0.85 });
+  const paths = built.zipEntries.map((e) => e.path);
+  assert.ok(paths.includes('xl/worksheets/sheet1.xml'));
+  assert.ok(paths.includes('xl/worksheets/sheet2.xml'));
+  assert.ok(paths.includes('xl/charts/chart1.xml'));
+  assert.ok(paths.includes('xl/drawings/drawing1.xml'));
+
+  const s1 = built.zipEntries.find((e) => e.path === 'xl/worksheets/sheet1.xml').content;
+  const s2 = built.zipEntries.find((e) => e.path === 'xl/worksheets/sheet2.xml').content;
+  const ch = built.zipEntries.find((e) => e.path === 'xl/charts/chart1.xml').content;
+  assert.ok(s1.includes('SUMIF(Step_Detail!$B$5:$B$6,B28,Step_Detail!$L$5:$L$6)'));
+  assert.ok(s1.includes('IF(J5*N4&gt;0,J6/(J5*N4),0)'));
+  assert.ok(s2.includes('IF(ISNUMBER(K5),K5,J5)'));
+  assert.ok(ch.includes('<c:barChart>') && ch.includes('<c:lineChart>'));
+
+  // Empty project edge case must not produce inverted cell ranges ($B$5:$B$4)
+  const emptyProj = createProject({ stations: [] });
+  const emptyBuilt = buildLineBalanceWorkbookEntries(emptyProj);
+  const emptyS1 = emptyBuilt.zipEntries.find((e) => e.path === 'xl/worksheets/sheet1.xml').content;
+  assert.ok(emptyS1.includes('Step_Detail!$B$5:$B$5'), 'Empty project must keep valid non-inverted SUMIF range');
 });
 
 console.log(`\nALL ${passed} ISO B4 A1:S54 SUITES PASSED CLEANLY!`);
