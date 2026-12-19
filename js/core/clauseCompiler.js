@@ -12,7 +12,8 @@
 import {
   resolveActiveLangOrder,
   getEffectivePolarityOptions,
-  findActionLabelById
+  findActionLabelById,
+  isEmptyActionLabel
 } from './labelRegistry.js';
 
 const CIRCLED_NUMS = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩', '⑪', '⑫'];
@@ -253,7 +254,9 @@ function upperFirstSentence(str = '', lang = 'vi') {
 }
 
 export function compileSubMediaClause(sub, lang = 'vi', libOrProject = null) {
+  if (!sub || isEmptyActionLabel(sub)) return '';
   const labelDef = findActionLabelById(sub.actionLabelId, libOrProject);
+  if (!labelDef || labelDef.isSpecialEmpty) return '';
   const eff = resolveEffectiveSubParams(sub);
   const polMap = getEffectivePolarityOptions(libOrProject);
   const polObj = polMap[eff.polarityId] || polMap.NONE;
@@ -276,8 +279,12 @@ export function compileSubMediaClause(sub, lang = 'vi', libOrProject = null) {
 }
 
 /**
- * Fuse multi-image P.X.1 / P.X.2 clauses using concise period-separated factory sentences
- * matching `Mẫu MOI mới` (`... (P.1.1). ... (P.1.2).` / `...（P.1.1）。...（P.1.2）。`).
+ * Fuse multi-image P.X.1 / P.X.2 clauses according to grouped TextBox rules:
+ * - 0 active TextBoxes (all Empty): returns '' -> no Floating TextBox rendered underneath
+ * - 1 active TextBox across >=2 grouped photos: stretches 1 TextBox beneath all photos & appends
+ *   combined reference `(P.X.1, P.X.2, ...)` at the end of the instruction
+ * - >=2 active TextBoxes: merges clauses in order, matching each action to its `(P.X.Y)` photo reference
+ *   (attaching any intermediate Empty photo's P.X.Y to its partner action so no photo is orphaned).
  */
 function fuseSubClausesForLang(step, lang = 'vi', libOrProject = null) {
   const subs = (step.subItems || []).filter((s) => s.role !== 'OK_SAMPLE' && s.role !== 'NG_SAMPLE');
@@ -290,45 +297,88 @@ function fuseSubClausesForLang(step, lang = 'vi', libOrProject = null) {
     return `${upperFirstSentence(c1, lang)}${endDot}`;
   }
 
-  const sentences = [];
-  subs.forEach((sub, idx) => {
+  const entries = subs.map((sub, idx) => {
     const pxy = sub.pxyCode || `P.${step.stepNo}.${idx + 1}`;
-    const tag = lang === 'zh' ? `（${pxy}）` : ` (${pxy})`;
-
-    if (idx === 0) {
-      const c0 = compileSubMediaClause(sub, lang, libOrProject).replace(/[.。]+$/, '');
-      if (c0) sentences.push(`${upperFirstSentence(c0, lang)}${tag}`);
-      return;
-    }
-
-    if (sub.role === 'DETAIL_INSET') {
-      const lastIdx = sentences.length - 1;
-      if (lastIdx >= 0) {
-        if (lang === 'vi') sentences[lastIdx] += ` (chi tiết xem ${pxy})`;
-        else if (lang === 'zh') sentences[lastIdx] += `（细节见 ${pxy}）`;
-        else sentences[lastIdx] += ` (see detail ${pxy})`;
-      }
-      return;
-    }
-
-    if (sub.role === 'OK_NG_COMPARE') {
-      const lastIdx = sentences.length - 1;
-      if (lastIdx >= 0) {
-        if (lang === 'vi') sentences[lastIdx] += ` (tiêu chuẩn OK/NG xem ${pxy})`;
-        else if (lang === 'zh') sentences[lastIdx] += `（OK/NG标准见 ${pxy}）`;
-        else sentences[lastIdx] += ` (OK/NG standard in ${pxy})`;
-      }
-      return;
-    }
-
-    // Standard CHAINED_ACTION: clean, direct sentence per sub-photo
-    const cy = compileSubMediaClause(sub, lang, libOrProject).replace(/[.。]+$/, '');
-    if (cy) {
-      sentences.push(`${upperFirstSentence(cy, lang)}${tag}`);
-    }
+    const isInsetRole =
+      !isEmptyActionLabel(sub) && (sub.role === 'DETAIL_INSET' || sub.role === 'OK_NG_COMPARE');
+    const rawClause = isInsetRole
+      ? ''
+      : compileSubMediaClause(sub, lang, libOrProject).replace(/[.。]+$/, '');
+    return { sub, idx, pxy, isInsetRole, rawClause };
   });
 
-  if (sentences.length === 0) return '';
+  const activeClauseEntries = entries.filter((e) => e.rawClause !== '');
+  if (activeClauseEntries.length === 0) {
+    return '';
+  }
+
+  const hasInsetRole = entries.some((e) => e.isInsetRole);
+
+  // Case B: Grouped Step with ONLY 1 TextBox -> reference ALL P.X.1, P.X.2, ... at the end!
+  if (activeClauseEntries.length === 1 && !hasInsetRole) {
+    const allPxy = entries.map((e) => e.pxy).join(', ');
+    const tag = lang === 'zh' ? `（${allPxy}）` : ` (${allPxy})`;
+    const endDot = lang === 'zh' ? '。' : '.';
+    return `${upperFirstSentence(activeClauseEntries[0].rawClause, lang)}${tag}${endDot}`;
+  }
+
+  // Case A (and mixed multi-clause + empty groups): >= 2 TextBoxes -> match each clause to its P.X.Y(s)
+  const clauseBuckets = [];
+  const pendingLeadingPxy = [];
+
+  for (const e of entries) {
+    if (e.isInsetRole) {
+      if (clauseBuckets.length > 0) {
+        const prev = clauseBuckets[clauseBuckets.length - 1];
+        if (e.sub.role === 'DETAIL_INSET') {
+          prev.suffixes.push(
+            lang === 'vi'
+              ? ` (chi tiết xem ${e.pxy})`
+              : lang === 'zh'
+              ? `（细节见 ${e.pxy}）`
+              : ` (see detail ${e.pxy})`
+          );
+        } else if (e.sub.role === 'OK_NG_COMPARE') {
+          prev.suffixes.push(
+            lang === 'vi'
+              ? ` (tiêu chuẩn OK/NG xem ${e.pxy})`
+              : lang === 'zh'
+              ? `（OK/NG标准见 ${e.pxy}）`
+              : ` (OK/NG standard in ${e.pxy})`
+          );
+        }
+      } else {
+        pendingLeadingPxy.push(e.pxy);
+      }
+      continue;
+    }
+
+    if (e.rawClause) {
+      const pxyRefs = [...pendingLeadingPxy, e.pxy];
+      pendingLeadingPxy.length = 0;
+      clauseBuckets.push({
+        clause: upperFirstSentence(e.rawClause, lang),
+        pxyRefs,
+        suffixes: []
+      });
+    } else {
+      // Empty sub-photo inside a multi-clause group: attach its P.X.Y to the current active clause (or buffer if leading)
+      if (clauseBuckets.length > 0) {
+        clauseBuckets[clauseBuckets.length - 1].pxyRefs.push(e.pxy);
+      } else {
+        pendingLeadingPxy.push(e.pxy);
+      }
+    }
+  }
+
+  if (clauseBuckets.length === 0) return '';
+
+  const sentences = clauseBuckets.map((b) => {
+    const pxyJoined = b.pxyRefs.join(', ');
+    const tag = lang === 'zh' ? `（${pxyJoined}）` : ` (${pxyJoined})`;
+    return `${b.clause}${tag}${b.suffixes.join('')}`;
+  });
+
   if (lang === 'zh') {
     return `${sentences.join('。')}。`;
   }
@@ -343,8 +393,10 @@ export function compileStepContent(step, project) {
 
   const instructionsByLang = {};
   for (const lang of ['vi', 'zh', 'en']) {
-    if (step.manualTextOverride && step.manualTextOverride[lang]) {
-      instructionsByLang[lang] = String(step.manualTextOverride[lang]).replace(/^\s*\d+\s*[.)、]\s*/, '').trim();
+    if (step.manualTextOverride && step.manualTextOverride[lang] !== undefined) {
+      instructionsByLang[lang] = String(step.manualTextOverride[lang])
+        .replace(/^\s*\d+\s*[.)、]\s*/, '')
+        .trim();
     } else {
       instructionsByLang[lang] = fuseSubClausesForLang(step, lang, project);
     }
@@ -362,6 +414,7 @@ export function compileStepContent(step, project) {
     stepNo: step.stepNo,
     activeLangs,
     isManualEdited: Boolean(step.manualTextOverride),
+    hasTextBox: lines.length > 0,
     instructionsByLang,
     lines
   };

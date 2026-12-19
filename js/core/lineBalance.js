@@ -7,13 +7,14 @@
  * - Relocates Steps across Stations with instant P.X.Y & BOM re-indexing
  */
 
-import { findActionLabelById } from './labelRegistry.js';
+import { findActionLabelById, isEmptyActionLabel } from './labelRegistry.js';
 import { resolveEffectiveSubParams } from './clauseCompiler.js';
 import { reindexProject } from './schema.js';
 
 export function estimateSubMediaCtSec(sub, libOrProject = null) {
-  // Auxiliary detail zoom or OK/NG reference images do not add physical handling time
+  // Auxiliary detail zoom, OK/NG reference, or Empty-TextBox photos do not add duplicate handling time
   if (
+    isEmptyActionLabel(sub) ||
     sub.role === 'DETAIL_INSET' ||
     sub.role === 'OK_NG_COMPARE' ||
     sub.role === 'OK_SAMPLE' ||

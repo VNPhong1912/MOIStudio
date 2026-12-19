@@ -21,6 +21,9 @@ import {
   addImageToStation,
   mergeStepIntoPrevious,
   splitSubMediaToNewStep,
+  applyActionLabelToSubMedia,
+  EMPTY_ACTION_LABEL_ID,
+  clearStepTextBox,
   reindexProject,
   getEffectiveSubDimensions,
   rotateSubMedia90CW,
@@ -440,6 +443,82 @@ test('Verify P.1.1 / P.1.2 period-separated fusion and 100% pure ZH/EN translati
       assert.ok(!viDiacriticRe.test(comp.instructionsByLang.zh), `VI leaked into demo ZH: ${comp.instructionsByLang.zh}`);
       assert.ok(!viDiacriticRe.test(comp.instructionsByLang.en), `VI leaked into demo EN: ${comp.instructionsByLang.en}`);
     }
+  }
+});
+
+// 12. Invariant Photo Slots When Grouping Steps + Empty TextBox Deletion + Single-TextBox Multi-Photo Reference (P.1.1, P.1.2, P.1.3)
+test('Grouping steps never resizes/deforms photos (0% delta), merges/stretches TextBox, compiles (P.1.1, P.1.2, P.1.3) for 1 TextBox, and omits deleted TextBox', () => {
+  const st = createStation('ASSY50');
+  const proj = createProject({ meta: { langOrder: ['vi', 'zh', 'en'] }, stations: [st] });
+
+  // Place 3 standalone action photos on Row 1
+  const s1 = addImageToStation(proj, st.stationId, { naturalWidth: 1000, naturalHeight: 1000 }, { actionLabelId: 'ASM_CONNECT_CABLE', params: { locations: ['CN1'] } });
+  const s2 = addImageToStation(proj, st.stationId, { naturalWidth: 1000, naturalHeight: 1000 }, { actionLabelId: 'ASM_FASTEN_SCREW', params: { qty: 2 } });
+  const s3 = addImageToStation(proj, st.stationId, { naturalWidth: 1000, naturalHeight: 1000 }, { actionLabelId: 'ASM_MOUNT_PART' });
+
+  const beforePages = solveStationPages(st, proj);
+  const beforeRects = beforePages[0].clusters.map((c) => ({ ...c.photoRects[0].rect }));
+  assert.equal(beforeRects.length, 3);
+  const ctSingleS1 = computeStepCtSec(s1.step, proj);
+
+  // A. Group Photo 1 + Photo 2 (BOTH have TextBoxes) -> Photo boxes must stay 100% invariant (0.000000 delta!), TextBox spans Photo 1..2
+  mergeStepIntoPrevious(proj, st.stationId, s2.step.stepId);
+  const afterMerge2 = solveStationPages(st, proj)[0];
+  assert.equal(afterMerge2.clusters.length, 2);
+  const mergedRects = [
+    afterMerge2.clusters[0].photoRects[0].rect,
+    afterMerge2.clusters[0].photoRects[1].rect,
+    afterMerge2.clusters[1].photoRects[0].rect
+  ];
+  for (let i = 0; i < 3; i += 1) {
+    assert.ok(Math.abs(mergedRects[i].x - beforeRects[i].x) < 1e-9, `Photo ${i} X shifted on merge!`);
+    assert.ok(Math.abs(mergedRects[i].y - beforeRects[i].y) < 1e-9, `Photo ${i} Y shifted on merge!`);
+    assert.ok(Math.abs(mergedRects[i].w - beforeRects[i].w) < 1e-9, `Photo ${i} W deformed on merge!`);
+    assert.ok(Math.abs(mergedRects[i].h - beforeRects[i].h) < 1e-9, `Photo ${i} H deformed on merge!`);
+  }
+  // Merged TextBox spans from P.1.1.left to P.1.2.right, with Action 1 (P.1.1). Action 2 (P.1.2).
+  const tbMerged2 = afterMerge2.clusters[0].textBoxRect;
+  assert.ok(Math.abs(tbMerged2.x - beforeRects[0].x) < 1e-9);
+  assert.ok(Math.abs(tbMerged2.w - (beforeRects[1].x + beforeRects[1].w - beforeRects[0].x)) < 1e-9);
+  assert.ok(afterMerge2.clusters[0].compiled.instructionsByLang.vi.includes('(P.1.1). '));
+  assert.ok(afterMerge2.clusters[0].compiled.instructionsByLang.vi.includes('(P.1.2).'));
+
+  // B. Group Photo 3 into Step 1 as well, and set Photo 2 & Photo 3 to EMPTY_TEXT -> ONLY 1 TextBox in 3-photo group!
+  mergeStepIntoPrevious(proj, st.stationId, s3.step.stepId);
+  applyActionLabelToSubMedia(proj, st.steps[0].subItems[1], EMPTY_ACTION_LABEL_ID);
+  applyActionLabelToSubMedia(proj, st.steps[0].subItems[2], EMPTY_ACTION_LABEL_ID);
+
+  const afterSingleTbGroup = solveStationPages(st, proj)[0];
+  assert.equal(afterSingleTbGroup.clusters.length, 1);
+  // All 3 photo slots STILL 100% invariant!
+  for (let i = 0; i < 3; i += 1) {
+    const r = afterSingleTbGroup.clusters[0].photoRects[i].rect;
+    assert.ok(Math.abs(r.w - beforeRects[i].w) < 1e-9 && Math.abs(r.h - beforeRects[i].h) < 1e-9);
+  }
+  // Badges on the 3 photos: STEP 1 + P.1.1, P.1.2, P.1.3
+  assert.equal(st.steps[0].subItems[0].topLeftBadge, 'STEP 1');
+  assert.equal(st.steps[0].subItems[0].topRightBadge, 'P.1.1');
+  assert.equal(st.steps[0].subItems[1].topRightBadge, 'P.1.2');
+  assert.equal(st.steps[0].subItems[2].topRightBadge, 'P.1.3');
+  // Single TextBox stretches across ALL 3 photos (Photo 1.left .. Photo 3.right) and ends with (P.1.1, P.1.2, P.1.3).
+  const tbSpan3 = afterSingleTbGroup.clusters[0].textBoxRect;
+  assert.ok(Math.abs(tbSpan3.x - beforeRects[0].x) < 1e-9);
+  assert.ok(Math.abs(tbSpan3.w - (beforeRects[2].x + beforeRects[2].w - beforeRects[0].x)) < 1e-9);
+  const comp3 = afterSingleTbGroup.clusters[0].compiled.instructionsByLang;
+  assert.ok(comp3.vi.endsWith('(P.1.1, P.1.2, P.1.3).'), `Expected (P.1.1, P.1.2, P.1.3). in VI, got: ${comp3.vi}`);
+  assert.ok(comp3.en.endsWith('(P.1.1, P.1.2, P.1.3).'), `Expected (P.1.1, P.1.2, P.1.3). in EN, got: ${comp3.en}`);
+  assert.ok(comp3.zh.endsWith('（P.1.1, P.1.2, P.1.3）。'), `Expected （P.1.1, P.1.2, P.1.3）。 in ZH, got: ${comp3.zh}`);
+  // Empty auxiliary photos must NOT double/triple C.T.!
+  assert.equal(computeStepCtSec(st.steps[0], proj), ctSingleS1);
+
+  // C. Delete TextBox completely (`clearStepTextBox`) -> textBoxRect becomes null while all 3 photo slots stay 100% invariant!
+  assert.equal(clearStepTextBox(proj, st.steps[0]), true);
+  const afterDeletedTb = solveStationPages(st, proj)[0];
+  assert.equal(afterDeletedTb.clusters[0].hasTextBox, false);
+  assert.equal(afterDeletedTb.clusters[0].textBoxRect, null);
+  for (let i = 0; i < 3; i += 1) {
+    const r = afterDeletedTb.clusters[0].photoRects[i].rect;
+    assert.ok(Math.abs(r.w - beforeRects[i].w) < 1e-9 && Math.abs(r.h - beforeRects[i].h) < 1e-9);
   }
 });
 

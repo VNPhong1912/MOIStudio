@@ -12,8 +12,12 @@ import {
   detectStationFamily,
   buildDefaultStationTitle,
   findActionLabelById,
-  getActionLabelsForFamily
+  getActionLabelsForFamily,
+  EMPTY_ACTION_LABEL_ID,
+  isEmptyActionLabel
 } from './labelRegistry.js';
+
+export { EMPTY_ACTION_LABEL_ID, isEmptyActionLabel };
 
 let _uidCounter = 1;
 export function uid(prefix = 'id') {
@@ -120,6 +124,8 @@ export function createSubMedia(actionLabelId, imageMeta = {}, libOrProject = nul
         }
       : { rotateDeg: 0, crop: null },
     actionLabelId: labelDef.id,
+    textEmpty: labelDef.id === EMPTY_ACTION_LABEL_ID || Boolean(overrides.textEmpty),
+    prevActionLabelId: overrides.prevActionLabelId || null,
     params: {
       locations: [],
       partCode: '',
@@ -304,13 +310,47 @@ export function splitSubMediaToNewStep(project, stationId, stepId, subId) {
 }
 
 export function applyActionLabelToSubMedia(project, sub, newActionLabelId) {
+  if (!sub) return sub;
+  if (newActionLabelId === EMPTY_ACTION_LABEL_ID) {
+    const prevDef = !isEmptyActionLabel(sub) ? findActionLabelById(sub.actionLabelId, project) : null;
+    if (sub.actionLabelId && sub.actionLabelId !== EMPTY_ACTION_LABEL_ID) {
+      sub.prevActionLabelId = sub.actionLabelId;
+    }
+    sub.actionLabelId = EMPTY_ACTION_LABEL_ID;
+    sub.textEmpty = true;
+    // Clear auto-populated defaultTool if user hasn't customized it, so Empty auxiliary photos don't add phantom tools
+    if (prevDef?.defaultTool?.name && sub.params?.toolName === prevDef.defaultTool.name) {
+      sub.params.toolName = '';
+      sub.params.toolSpec = '';
+    }
+    return sub;
+  }
+
   const labelDef = findActionLabelById(newActionLabelId, project);
   sub.actionLabelId = labelDef.id;
+  sub.textEmpty = false;
   if (labelDef.defaultTool && !sub.params.toolName) {
     sub.params.toolName = labelDef.defaultTool.name;
     sub.params.toolSpec = labelDef.defaultTool.spec || '';
   }
   return sub;
+}
+
+/**
+ * Delete / clear the Floating TextBox beneath `step` by setting all its non-OK/NG photos to `EMPTY_TEXT`
+ * and clearing any manual text override.
+ */
+export function clearStepTextBox(project, step) {
+  if (!step) return false;
+  let changed = Boolean(step.manualTextOverride);
+  step.manualTextOverride = null;
+  for (const sub of step.subItems || []) {
+    if (!isOkNgRole(sub.role) && !isEmptyActionLabel(sub)) {
+      applyActionLabelToSubMedia(project, sub, EMPTY_ACTION_LABEL_ID);
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 function clamp01(v) {

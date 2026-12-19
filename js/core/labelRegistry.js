@@ -975,6 +975,37 @@ export function getAllEffectiveActionLabels(libOrProject = null) {
   return [...builtins, ...customs];
 }
 
+export const EMPTY_ACTION_LABEL_ID = 'EMPTY_TEXT';
+
+export const EMPTY_ACTION_LABEL_DEF = Object.freeze({
+  id: EMPTY_ACTION_LABEL_ID,
+  family: 'EMPTY',
+  isSpecialEmpty: true,
+  shortName: {
+    vi: '∅ Trống (Không chữ)',
+    zh: '∅ 空白（无文字框）',
+    en: '∅ Empty (No TextBox)'
+  },
+  baseCtSec: 0,
+  perUnitCtSec: 0,
+  defaultTool: null,
+  promptConfig: {
+    focusTool: 'SELECT',
+    hintVi: 'Ảnh không kèm ô nội dung bên dưới'
+  },
+  templates: {
+    vi: '',
+    zh: '',
+    en: ''
+  }
+});
+
+export function isEmptyActionLabel(idOrSub) {
+  if (!idOrSub) return false;
+  if (typeof idOrSub === 'string') return idOrSub === EMPTY_ACTION_LABEL_ID;
+  return Boolean(idOrSub.textEmpty) || idOrSub.actionLabelId === EMPTY_ACTION_LABEL_ID;
+}
+
 export function getActionLabelsForFamily(familyId, libOrProject = null) {
   const all = getAllEffectiveActionLabels(libOrProject);
   const primary = all.filter((a) => a.family === familyId);
@@ -983,6 +1014,9 @@ export function getActionLabelsForFamily(familyId, libOrProject = null) {
 }
 
 export function findActionLabelById(actionLabelId, libOrProject = null) {
+  if (actionLabelId === EMPTY_ACTION_LABEL_ID) {
+    return EMPTY_ACTION_LABEL_DEF;
+  }
   const all = getAllEffectiveActionLabels(libOrProject);
   return all.find((a) => a.id === actionLabelId) || all[0] || BUILTIN_ACTION_LABELS[0];
 }

@@ -730,22 +730,24 @@ export async function exportProjectToXlsx(project) {
           drawAnchors.push(buildPictureAnchorXml(anc, rId, shapeId++, `Photo_${pItem.sub.pxyCode}`));
         }
 
-        // Genuine Floating TextBox directly beneath this Step's photos (with FitShapeTextToBox font & margin fit)
-        const tbAnc = workspaceRectToTwoCellAnchor(
-          cluster.textBoxRect,
-          page.workspaceStartRow,
-          page.workspaceEndRow
-        );
-        drawAnchors.push(
-          buildFloatingTextBoxAnchorXml(
-            tbAnc,
-            cluster.compiled.lines,
-            shapeId++,
-            `TextBox_Step_${cluster.step.stepNo}`,
-            cluster.fontSizePt || 11,
-            Boolean(cluster.tightMargins)
-          )
-        );
+        // Genuine Floating TextBox directly beneath this Step's photos (omitted cleanly when Empty / deleted!)
+        if (cluster.hasTextBox && cluster.textBoxRect && cluster.compiled.lines.length > 0) {
+          const tbAnc = workspaceRectToTwoCellAnchor(
+            cluster.textBoxRect,
+            page.workspaceStartRow,
+            page.workspaceEndRow
+          );
+          drawAnchors.push(
+            buildFloatingTextBoxAnchorXml(
+              tbAnc,
+              cluster.compiled.lines,
+              shapeId++,
+              `TextBox_Step_${cluster.step.stepNo}`,
+              cluster.fontSizePt || 11,
+              Boolean(cluster.tightMargins)
+            )
+          );
+        }
       }
 
       // 4. Consolidated OK / NG Cell Mini-Photo Shapes (up to 4 small photos in 1 cell, no TextBox)

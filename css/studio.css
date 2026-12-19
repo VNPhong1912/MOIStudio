@@ -1302,6 +1302,47 @@ body {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-soft);
 }
+.moi-floating-textbox.tb-focused {
+  border-color: #ef4444;
+  box-shadow: 0 0 0 2.5px rgba(239, 68, 68, 0.25);
+}
+.moi-tb-del-btn {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 17px;
+  height: 17px;
+  border-radius: 4px;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  background: rgba(254, 242, 242, 0.96);
+  color: #dc2626;
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 130ms ease, transform 130ms ease;
+}
+.moi-floating-textbox:hover .moi-tb-del-btn,
+.moi-floating-textbox.tb-focused .moi-tb-del-btn {
+  opacity: 1;
+  pointer-events: auto;
+}
+.moi-tb-del-btn:hover {
+  background: #ef4444;
+  color: #ffffff;
+  transform: scale(1.06);
+}
+.icon-sq-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
 .moi-line {
   margin-bottom: 2px;
   word-break: break-word;

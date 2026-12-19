@@ -43,6 +43,9 @@ import {
   mergeStepIntoPrevious,
   splitSubMediaToNewStep,
   applyActionLabelToSubMedia,
+  EMPTY_ACTION_LABEL_ID,
+  isEmptyActionLabel,
+  clearStepTextBox,
   ensureSubTransform,
   rotateSubMedia90CW,
   applyCropToSubMedia,
@@ -937,6 +940,10 @@ function buildTwoSuggestionsAndDropdownGroups(station) {
 
   const groups = [
     {
+      groupLabel: 'Trạng thái ô nội dung',
+      items: [{ value: EMPTY_ACTION_LABEL_ID, label: '∅ Trống nội dung (Xóa TextBox)' }]
+    },
+    {
       groupLabel: famName,
       items: primary.map((a) => ({ value: a.id, label: a.shortName.vi }))
     },
@@ -944,6 +951,43 @@ function buildTwoSuggestionsAndDropdownGroups(station) {
   ];
 
   return { topTwo, groups };
+}
+
+function deleteStepTextBoxAction(step) {
+  if (!step) return;
+  const compiled = compileStepContent(step, state.project);
+  if (!compiled.hasTextBox && step.subItems.every((s) => isOkNgRole(s.role) || isEmptyActionLabel(s))) {
+    return;
+  }
+  pushHistorySnapshot();
+  clearStepTextBox(state.project, step);
+  if (state.selectionFocus === 'TEXTBOX') {
+    state.selectionFocus = 'PHOTO';
+  }
+  scheduleSave();
+  renderAll();
+  showToast('∅ Đã xóa TextBox (Chọn Label hoặc Ctrl+Z để khôi phục)');
+}
+
+function toggleSubEmptyTextState(station, step, sub) {
+  if (!step || !sub) return;
+  pushHistorySnapshot();
+  if (isEmptyActionLabel(sub)) {
+    const { topTwo } = buildTwoSuggestionsAndDropdownGroups(station);
+    const fallbackId =
+      (sub.prevActionLabelId && sub.prevActionLabelId !== EMPTY_ACTION_LABEL_ID
+        ? sub.prevActionLabelId
+        : topTwo[0]?.id) || 'ASM_MOUNT_PART';
+    applyActionLabelToSubMedia(state.project, sub, fallbackId);
+    step.manualTextOverride = null;
+    showToast('Đã khôi phục ô nội dung TextBox');
+  } else {
+    applyActionLabelToSubMedia(state.project, sub, EMPTY_ACTION_LABEL_ID);
+    step.manualTextOverride = null;
+    showToast('∅ Đã ẩn nội dung ảnh này (Empty)');
+  }
+  scheduleSave();
+  renderAll();
 }
 
 // ================= DEEP CLONE & CLIPBOARD HELPERS =================
@@ -1435,6 +1479,7 @@ function renderPhotoContextMenuContent() {
     </div>
     <div class="ctx-label-row-wrap">
       <div id="ctxLabelProDropdown"></div>
+      <button type="button" class="icon-sq-btn ${isEmptyActionLabel(sub) ? 'active' : ''}" id="ctxToggleEmptyTextBtn" title="Trạng thái Empty: Ẩn / Hiện nội dung TextBox của ảnh này">∅</button>
       <button type="button" class="icon-sq-btn" id="ctxOpenLibBtn" title="Mở Thư viện 3 ngôn ngữ">${SVG_ICONS.book}</button>
     </div>
 
@@ -1510,9 +1555,14 @@ function renderPhotoContextMenuContent() {
     }
   });
 
+  menu.querySelector('#ctxToggleEmptyTextBtn').onclick = () => {
+    closeContextMenus();
+    toggleSubEmptyTextState(station, step, sub);
+  };
+
   menu.querySelector('#ctxOpenLibBtn').onclick = (e) => {
     closeContextMenus();
-    openLibraryDialog(e.currentTarget, sub.actionLabelId);
+    openLibraryDialog(e.currentTarget, isEmptyActionLabel(sub) ? null : sub.actionLabelId);
   };
 
   const locInp = menu.querySelector('#ctxLocInp');
@@ -2344,9 +2394,13 @@ function renderRightTray() {
     document.getElementById('compiledTextPreview').innerHTML =
       compiled.lines.length > 0
         ? compiled.lines.map((l) => `<div>${escapeHtml(l.text)}</div>`).join('')
-        : `<span style="color:var(--text-dim);">—</span>`;
+        : `<span style="color:var(--text-dim);">∅ Trống nội dung (Chọn Label bên trên để hiện lại TextBox)</span>`;
 
     document.getElementById('btnResetAutoText').hidden = !step.manualTextOverride;
+    const delTbBtn = document.getElementById('btnDeleteStepTextBox');
+    if (delTbBtn) {
+      delTbBtn.disabled = !compiled.hasTextBox;
+    }
     document.getElementById('manualOverrideDrawer').hidden = !state.manualDrawerOpen;
 
     const srcText = step.manualTextOverride || compiled.instructionsByLang;
@@ -2620,21 +2674,26 @@ function renderDraftingStage() {
           }
 
           const tb = cluster.textBoxRect;
-          const isStepSel = cluster.step.stepId === state.activeStepId;
-          const webFontPx = ((cluster.fontSizePt || 11) * (14.6 / 11)).toFixed(2);
-          const webPad = cluster.tightMargins ? '2.5px 5px' : '5px 8px';
-          const webLh = cluster.tightMargins ? '1.26' : '1.32';
-          const linesHtml = cluster.compiled.lines
-            .map((ln) => `<div class="moi-line">${escapeHtml(ln.text)}</div>`)
-            .join('');
+          if (cluster.hasTextBox && tb && cluster.compiled.lines.length > 0) {
+            const isStepSel = cluster.step.stepId === state.activeStepId;
+            const isTbFocused = isStepSel && state.selectionFocus === 'TEXTBOX';
+            const webFontPx = ((cluster.fontSizePt || 11) * (14.6 / 11)).toFixed(2);
+            const webPad = cluster.tightMargins ? '2.5px 5px' : '5px 8px';
+            const webLh = cluster.tightMargins ? '1.26' : '1.32';
+            const linesHtml = cluster.compiled.lines
+              .map((ln) => `<div class="moi-line">${escapeHtml(ln.text)}</div>`)
+              .join('');
 
-          floatingElements.push(
-            `<div class="moi-floating-textbox ${isStepSel ? 'selected' : ''}"
-               style="left:${(tb.x * 100).toFixed(2)}%; top:${(tb.y * 100).toFixed(2)}%; width:${(tb.w * 100).toFixed(2)}%; height:${(tb.h * 100).toFixed(2)}%; font-size:${webFontPx}px; padding:${webPad}; line-height:${webLh};"
-               data-step-id="${cluster.step.stepId}">
-               ${linesHtml}
-             </div>`
-          );
+            floatingElements.push(
+              `<div class="moi-floating-textbox ${isStepSel ? 'selected' : ''} ${isTbFocused ? 'tb-focused' : ''}"
+                 style="left:${(tb.x * 100).toFixed(2)}%; top:${(tb.y * 100).toFixed(2)}%; width:${(tb.w * 100).toFixed(2)}%; height:${(tb.h * 100).toFixed(2)}%; font-size:${webFontPx}px; padding:${webPad}; line-height:${webLh};"
+                 data-step-id="${cluster.step.stepId}"
+                 title="Bấm chọn + Delete để xóa TextBox · Nháy đúp để sửa chữ">
+                 <button type="button" class="moi-tb-del-btn" data-del-tb="${cluster.step.stepId}" title="Xóa TextBox bên dưới (Empty)">✕</button>
+                 ${linesHtml}
+               </div>`
+            );
+          }
         }
 
         for (const refItem of pg.okNgRects) {
@@ -3242,21 +3301,46 @@ function renderDraftingStage() {
   });
 
   stageEl.querySelectorAll('.moi-floating-textbox').forEach((tbEl) => {
+    const delBtn = tbEl.querySelector('[data-del-tb]');
+    if (delBtn) {
+      delBtn.onclick = (e) => {
+        e.stopPropagation();
+        closeContextMenus();
+        const stp = station.steps.find((s) => s.stepId === delBtn.dataset.delTb);
+        if (stp) {
+          state.activeStepId = stp.stepId;
+          state.activeSubId = stp.subItems?.[0]?.subId || null;
+          deleteStepTextBoxAction(stp);
+        }
+      };
+    }
+
     tbEl.onclick = (e) => {
       e.stopPropagation();
       closeContextMenus();
       state.activeStepId = tbEl.dataset.stepId;
       const stp = station.steps.find((s) => s.stepId === state.activeStepId);
       state.activeSubId = stp?.subItems?.[0]?.subId || null;
-      state.selectionFocus = 'PHOTO';
+      state.selectedAnnot = null;
+      state.selectionFocus = 'TEXTBOX';
       state.rightTab = 'TOOLS';
       renderAll();
+    };
+    tbEl.oncontextmenu = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const stp = station.steps.find((s) => s.stepId === tbEl.dataset.stepId);
+      const sub = stp?.subItems?.[0];
+      if (stp && sub) {
+        openPhotoContextMenu(e.clientX, e.clientY, stp, sub);
+      }
     };
     tbEl.ondblclick = (e) => {
       e.stopPropagation();
       state.activeStepId = tbEl.dataset.stepId;
       const stp = station.steps.find((s) => s.stepId === state.activeStepId);
       state.activeSubId = stp?.subItems?.[0]?.subId || null;
+      state.selectionFocus = 'TEXTBOX';
       state.rightCollapsed = false;
       state.rightTab = 'TOOLS';
       state.manualDrawerOpen = true;
@@ -3395,6 +3479,10 @@ function wireGlobalEvents() {
         state.selectedAnnot = null;
         renderDraftingStage();
       }
+      if (state.selectionFocus === 'TEXTBOX') {
+        state.selectionFocus = 'PHOTO';
+        renderDraftingStage();
+      }
       return;
     }
 
@@ -3450,23 +3538,35 @@ function wireGlobalEvents() {
       return;
     }
 
-    // Press `Delete` or `Backspace` when a single annotation mark is selected in SELECT pointer mode
-    if ((e.key === 'Delete' || e.key === 'Backspace') && state.selectedAnnot) {
-      const sub = getActiveSub();
-      if (
-        sub &&
-        state.selectedAnnot.subId === sub.subId &&
-        Array.isArray(sub.annotations) &&
-        sub.annotations[state.selectedAnnot.idx]
-      ) {
-        e.preventDefault();
-        pushHistorySnapshot();
-        const [removed] = sub.annotations.splice(state.selectedAnnot.idx, 1);
-        resequenceSubMediaAnnotations(sub, removed);
-        state.selectedAnnot = null;
-        scheduleSave();
-        renderAll();
-        showToast('Đã xóa dấu đã chọn');
+    // Press `Delete` or `Backspace` when a single annotation mark is selected OR when a Floating TextBox is focused
+    if (e.key === 'Delete' || e.key === 'Backspace') {
+      if (state.selectedAnnot) {
+        const sub = getActiveSub();
+        if (
+          sub &&
+          state.selectedAnnot.subId === sub.subId &&
+          Array.isArray(sub.annotations) &&
+          sub.annotations[state.selectedAnnot.idx]
+        ) {
+          e.preventDefault();
+          pushHistorySnapshot();
+          const [removed] = sub.annotations.splice(state.selectedAnnot.idx, 1);
+          resequenceSubMediaAnnotations(sub, removed);
+          state.selectedAnnot = null;
+          scheduleSave();
+          renderAll();
+          showToast('Đã xóa dấu đã chọn');
+        }
+        return;
+      }
+
+      if (state.selectionFocus === 'TEXTBOX') {
+        const step = getActiveStep();
+        if (step) {
+          e.preventDefault();
+          deleteStepTextBoxAction(step);
+        }
+        return;
       }
     }
   });
@@ -3510,7 +3610,7 @@ function wireGlobalEvents() {
   document.getElementById('btnOpenLibrary').onclick = (e) => openLibraryDialog(e.currentTarget, null);
   document.getElementById('btnEditThisInLib').onclick = (e) => {
     const sub = getActiveSub();
-    openLibraryDialog(e.currentTarget, sub?.actionLabelId || null);
+    openLibraryDialog(e.currentTarget, isEmptyActionLabel(sub) ? null : sub?.actionLabelId || null);
   };
 
   document.getElementById('btnQuickThemeToggle').onclick = () => {
@@ -3996,6 +4096,11 @@ function wireGlobalEvents() {
     scheduleSave();
     renderRightTray();
     renderDraftingStage();
+  };
+
+  document.getElementById('btnDeleteStepTextBox').onclick = () => {
+    const step = getActiveStep();
+    if (step) deleteStepTextBoxAction(step);
   };
 
   document.getElementById('btnManualMergePrev').onclick = () => {
