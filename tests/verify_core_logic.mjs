@@ -39,8 +39,16 @@ import {
 } from '../js/core/lineBalance.js';
 import {
   solveStationPages,
-  solveTextBoxFit
+  solveTextBoxFit,
+  MAX_CELLS_PER_PAGE,
+  MAX_OK_NG_PER_CELL
 } from '../js/core/layoutSolver.js';
+import {
+  computeSubMediaDrawRect
+} from '../js/export/imageBaker.js';
+import {
+  computeIsotropicSlotBakeSize
+} from '../js/export/xlsxExporter.js';
 import {
   buildDemoPthLineProject
 } from '../js/storage/idbStore.js';
@@ -234,56 +242,77 @@ test('Never print BOM Part Code (partCode) inside operation Floating TextBoxes w
   }
 });
 
-// 7. Uniform Photo Slot Layout (`Mẫu MOI mới` Standard: aligned top slots, 68% 1-row cap, 56% 1-photo cap, uniform OK/NG stack)
-test('Maintain uniform aligned Step photo slots, 68% single-row vertical cap, and uniform OK/NG column slots', () => {
-  // Single photo alone on page -> capped to 56% usable width and <= 68% vertical height, anchored top-left
-  const stSingle = createStation('VI10');
+// 7. Zero Square-to-Rectangle Squishing + 10-Cell Page Grid + Consolidated 4-Up OK/NG Cell
+test('Preserve 1:1 square photo proportions (zero squishing), pack up to 10 clusters/page, and group up to 4 OK/NG photos into 1 cell', () => {
+  assert.equal(MAX_CELLS_PER_PAGE, 10);
+  assert.equal(MAX_OK_NG_PER_CELL, 4);
+
+  // A. 12 Steps (no OK/NG) -> Page 1 holds 10 clusters (2 rows x 5 cols), Page 2 holds 2 clusters
+  const st12 = createStation('ASSY12');
+  const proj12 = createProject({ stations: [st12] });
+  for (let k = 0; k < 12; k += 1) {
+    addImageToStation(proj12, st12.stationId, { naturalWidth: 1000, naturalHeight: 1000 });
+  }
+  const pgs12 = solveStationPages(st12, proj12);
+  assert.equal(pgs12.length, 2, '12 steps must split into 10 + 2');
+  assert.equal(pgs12[0].clusters.length, 10, 'Page 1 must pack 10 Step+TextBox clusters');
+  assert.equal(pgs12[1].clusters.length, 2, 'Page 2 must pack remaining 2 Step+TextBox clusters');
+  // Column-lock check: Row 1 col 0 (index 0) and Row 2 col 0 (index 5) must have identical X and Width
+  assert.ok(Math.abs(pgs12[0].clusters[0].clusterRect.x - pgs12[0].clusters[5].clusterRect.x) < 1e-6);
+  assert.ok(Math.abs(pgs12[0].clusters[0].clusterRect.w - pgs12[0].clusters[5].clusterRect.w) < 1e-6);
+
+  // B. 9 Steps + 4 OK/NG photos (including standalone OK/NG drops) -> 1 Page (9 Step cells + 1 OK/NG cell = 10 cells!)
+  const stMix = createStation('VI20');
+  const projMix = createProject({ stations: [stMix] });
+  for (let k = 0; k < 5; k += 1) {
+    addImageToStation(projMix, stMix.stationId, { naturalWidth: 1000, naturalHeight: 1000 });
+  }
+  // Standalone OK & NG drops must NOT steal STEP 6..9 numbers
+  addImageToStation(projMix, stMix.stationId, { naturalWidth: 800, naturalHeight: 800 }, { role: 'OK_SAMPLE', params: { toolName: '' } });
+  addImageToStation(projMix, stMix.stationId, { naturalWidth: 800, naturalHeight: 800 }, { role: 'OK_SAMPLE', params: { toolName: '' } });
+  addImageToStation(projMix, stMix.stationId, { naturalWidth: 800, naturalHeight: 800 }, { role: 'NG_SAMPLE', params: { toolName: '' } });
+  addImageToStation(projMix, stMix.stationId, { naturalWidth: 800, naturalHeight: 800 }, { role: 'NG_SAMPLE', params: { toolName: '' } });
+  for (let k = 0; k < 4; k += 1) {
+    addImageToStation(projMix, stMix.stationId, { naturalWidth: 1000, naturalHeight: 1000 });
+  }
+
+  const pgsMix = solveStationPages(stMix, projMix);
+  assert.equal(pgsMix.length, 1, '9 Step clusters + 1 consolidated 4-photo OK/NG cell = 10 cells on 1 page');
+  assert.equal(pgsMix[0].clusters.length, 9);
+  assert.equal(pgsMix[0].clusters[8].step.stepNo, 9, 'Standalone OK/NG must not steal STEP numbers');
+  assert.equal(pgsMix[0].okNgCells.length, 1, '4 OK/NG photos must consolidate into 1 single cell');
+  assert.equal(pgsMix[0].okNgRects.length, 4, 'All 4 mini OK/NG photos must be placed inside that 1 cell');
+
+  const okCell = pgsMix[0].okNgCells[0].cellRect;
+  for (const mini of pgsMix[0].okNgRects) {
+    assert.ok(mini.rect.x >= okCell.x - 1e-6 && mini.rect.x + mini.rect.w <= okCell.x + okCell.w + 1e-6);
+    assert.ok(mini.rect.y >= okCell.y - 1e-6 && mini.rect.y + mini.rect.h <= okCell.y + okCell.h + 1e-6);
+  }
+
+  // C. Strict Square (1:1) Physical Aspect Verification across wide single slot, 2x5 slot, and 2x2 mini OK/NG slot
+  const stSingle = createStation('IN1');
   const projSingle = createProject({ stations: [stSingle] });
-  addImageToStation(projSingle, stSingle.stationId, { naturalWidth: 1600, naturalHeight: 900 });
+  addImageToStation(projSingle, stSingle.stationId, { naturalWidth: 900, naturalHeight: 900 });
   const pgSingle = solveStationPages(stSingle, projSingle)[0];
-  assert.ok(pgSingle.clusters[0].clusterRect.h <= 0.68 + 1e-6);
-  assert.ok(pgSingle.clusters[0].clusterRect.w < 0.60);
-  assert.equal(pgSingle.clusters[0].photoRects[0].rect.x, 0.012);
-  assert.equal(pgSingle.clusters[0].photoRects[0].rect.y, 0.016);
 
-  // Two merged photos (P.1.1 + P.1.2) with different raw dimensions + OK/NG -> uniform equal-width sibling slots & uniform OK/NG slots
-  const st = createStation('ASSY10');
-  const proj = createProject({ stations: [st] });
-  const p1 = addImageToStation(proj, st.stationId, { naturalWidth: 900, naturalHeight: 1200 });
-  addImageToStation(
-    proj,
-    st.stationId,
-    { naturalWidth: 1600, naturalHeight: 900 },
-    { targetStepId: p1.step.stepId }
-  );
-  addImageToStation(
-    proj,
-    st.stationId,
-    { naturalWidth: 1000, naturalHeight: 1000 },
-    { targetStepId: p1.step.stepId, role: 'OK_SAMPLE', params: { toolName: '' } }
-  );
-  addImageToStation(
-    proj,
-    st.stationId,
-    { naturalWidth: 1280, naturalHeight: 720 },
-    { targetStepId: p1.step.stepId, role: 'NG_SAMPLE', params: { toolName: '' } }
-  );
+  const slotsToCheck = [
+    { rect: pgSingle.clusters[0].photoRects[0].rect, wsStart: pgSingle.workspaceStartRow, wsEnd: pgSingle.workspaceEndRow },
+    { rect: pgsMix[0].clusters[0].photoRects[0].rect, wsStart: pgsMix[0].workspaceStartRow, wsEnd: pgsMix[0].workspaceEndRow },
+    { rect: pgsMix[0].okNgRects[0].rect, wsStart: pgsMix[0].workspaceStartRow, wsEnd: pgsMix[0].workspaceEndRow }
+  ];
 
-  const pg = solveStationPages(st, proj)[0];
-  const r0 = pg.clusters[0].photoRects[0].rect;
-  const r1 = pg.clusters[0].photoRects[1].rect;
-  const tb = pg.clusters[0].textBoxRect;
-  const rOk = pg.okNgRects[0].rect;
-  const rNg = pg.okNgRects[1].rect;
-
-  assert.ok(Math.abs(r0.w - r1.w) < 1e-6, 'Sibling P.1.1 & P.1.2 slots must have equal width');
-  assert.ok(Math.abs(r0.h - r1.h) < 1e-6, 'Sibling P.1.1 & P.1.2 slots must have equal height');
-  assert.equal(r0.y, r1.y);
-  assert.equal(tb.x, r0.x);
-  assert.ok(Math.abs(tb.w - (r1.x + r1.w - r0.x)) < 1e-6, 'Floating TextBox must span exact P.1.1..P.1.2 width');
-  assert.equal(rOk.w, 0.275);
-  assert.equal(rNg.w, 0.275);
-  assert.ok(Math.abs(rOk.h - rNg.h) < 1e-6, 'OK & NG slots must share identical height');
+  for (const sl of slotsToCheck) {
+    const bake = computeIsotropicSlotBakeSize(sl.rect, sl.wsStart, sl.wsEnd);
+    const drawn = computeSubMediaDrawRect({ x: 0, y: 0, w: bake.widthPx, h: bake.heightPx }, 900, 900);
+    // Physical width & height in Excel points of the drawn 900x900 square photo
+    const physDrawnWPt = (drawn.drawW / bake.widthPx) * bake.picWPt;
+    const physDrawnHPt = (drawn.drawH / bake.heightPx) * bake.picHPt;
+    const aspectRatioOnSheet = physDrawnWPt / physDrawnHPt;
+    assert.ok(
+      Math.abs(aspectRatioOnSheet - 1.0) < 0.008,
+      `1:1 square photo was squished to ${aspectRatioOnSheet.toFixed(4)}!`
+    );
+  }
 });
 
 // 8. R-Key 90° Rotation, Non-Destructive Crop, Annotation Coordinate Sync & Pin Resequencing

@@ -12,7 +12,7 @@
  * - Row 55 Sign-off bar: Prepared by | Approved by | Approved by.
  */
 
-import { solveStationPages } from '../core/layoutSolver.js';
+import { solveStationPages, MAX_CELLS_PER_PAGE } from '../core/layoutSolver.js';
 import {
   bakeSingleSubMediaPngBytes,
   drawHeaderLeftBrandAndCompliance,
@@ -21,9 +21,28 @@ import {
 } from './imageBaker.js';
 
 const TOTAL_COLS = 19; // A..S (19 columns)
-const COL_WIDTH_CHARS = 9.8; // Uniform column width across A..S
-const COL_WIDTH_PT = 54.0; // Approx points per column for EMU anchor offset math
+const COL_WIDTH_CHARS = 11.0; // Uniform column width across A..S matching ISO B4 353x250mm aspect ratio
+const COL_WIDTH_PT = 57.75; // Exact ECMA-376 points per column (11 chars * 7 MDW px * 0.75 pt/px)
 const EMU_PER_PT = 12700;
+
+/**
+ * Compute isotropic high-DPI PNG pixel dimensions strictly matching the physical point aspect ratio
+ * of `rect` on the ISO B4 Excel sheet so square/portrait/landscape photos are never stretched or squished.
+ */
+export function computeIsotropicSlotBakeSize(rect, wsStartRow1, wsEndRow1, rowHeightPt = 13.5) {
+  const totalWsRows = Math.max(1, wsEndRow1 - wsStartRow1 + 1);
+  const totalWidthPt = TOTAL_COLS * COL_WIDTH_PT;
+  const totalHeightPt = totalWsRows * rowHeightPt;
+  const picWPt = Math.max(24, rect.w * totalWidthPt);
+  const picHPt = Math.max(20, rect.h * totalHeightPt);
+  const pxPerPt = Math.min(2.6, Math.max(1.75, 560 / Math.max(picWPt, picHPt)));
+  return {
+    widthPx: Math.max(96, Math.round(picWPt * pxPerPt)),
+    heightPx: Math.max(72, Math.round(picHPt * pxPerPt)),
+    picWPt,
+    picHPt
+  };
+}
 
 function escXml(str) {
   return String(str ?? '')
@@ -323,7 +342,7 @@ function buildPictureAnchorXml(anc, rId, shapeId, name) {
       <xdr:pic>
         <xdr:nvPicPr>
           <xdr:cNvPr id="${shapeId}" name="${escXml(name)}"/>
-          <xdr:cNvPicPr><a:picLocks noChangeAspect="0"/></xdr:cNvPicPr>
+          <xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr>
         </xdr:nvPicPr>
         <xdr:blipFill>
           <a:blip r:embed="${rId}"/>
@@ -650,7 +669,7 @@ export async function exportProjectToXlsx(project) {
   zipEntries.push({ path: `xl/media/${rightPpeMedia}`, content: rightPpePng });
 
   for (const station of project.stations || []) {
-    const pages = solveStationPages(station, project, 8);
+    const pages = solveStationPages(station, project, MAX_CELLS_PER_PAGE);
     for (const page of pages) {
       const rawTab = pages.length > 1 ? `${station.stationCode}_${page.pageNo}` : station.stationCode;
       const tabName = sanitizeSheetName(rawTab, usedNames);
@@ -695,7 +714,12 @@ export async function exportProjectToXlsx(project) {
       // 3. Step Photo Shapes (<xdr:pic>) + Native Floating TextBoxes (<xdr:sp txBox="1">)
       for (const cluster of page.clusters) {
         for (const pItem of cluster.photoRects) {
-          const pngBytes = await bakeSingleSubMediaPngBytes(pItem.sub, 580, 400);
+          const bakeDim = computeIsotropicSlotBakeSize(
+            pItem.rect,
+            page.workspaceStartRow,
+            page.workspaceEndRow
+          );
+          const pngBytes = await bakeSingleSubMediaPngBytes(pItem.sub, bakeDim.widthPx, bakeDim.heightPx);
           const imgName = `image${mediaCounter++}.png`;
           const rId = `rId${relIdx++}`;
           zipEntries.push({ path: `xl/media/${imgName}`, content: pngBytes });
@@ -724,9 +748,14 @@ export async function exportProjectToXlsx(project) {
         );
       }
 
-      // 4. Right-hand OK / NG Comparison Photo Shapes (no TextBox)
+      // 4. Consolidated OK / NG Cell Mini-Photo Shapes (up to 4 small photos in 1 cell, no TextBox)
       for (const refItem of page.okNgRects) {
-        const pngBytes = await bakeSingleSubMediaPngBytes(refItem.sub, 560, 380);
+        const refDim = computeIsotropicSlotBakeSize(
+          refItem.rect,
+          page.workspaceStartRow,
+          page.workspaceEndRow
+        );
+        const pngBytes = await bakeSingleSubMediaPngBytes(refItem.sub, refDim.widthPx, refDim.heightPx);
         const imgName = `image${mediaCounter++}.png`;
         const rId = `rId${relIdx++}`;
         zipEntries.push({ path: `xl/media/${imgName}`, content: pngBytes });

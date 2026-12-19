@@ -245,7 +245,7 @@ function drawArrowLine(ctx, fromX, fromY, toX, toY, color = '#ed7d31', lineWidth
   ctx.restore();
 }
 
-function drawCornerTag(ctx, text, x, y, w, h, bgColor) {
+function drawCornerTag(ctx, text, x, y, w, h, bgColor, fontPx = 13) {
   ctx.save();
   ctx.fillStyle = bgColor;
   ctx.fillRect(x, y, w, h);
@@ -254,7 +254,7 @@ function drawCornerTag(ctx, text, x, y, w, h, bgColor) {
   ctx.strokeRect(x, y, w, h);
 
   ctx.fillStyle = '#000000';
-  ctx.font = 'bold 13px "Times New Roman", Times, serif';
+  ctx.font = `bold ${fontPx}px "Times New Roman", Times, serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(text, x + w / 2, y + h / 2 + 0.5);
@@ -283,7 +283,7 @@ export function renderSubMediaIntoRect(ctx, img, sub, rect, showBadges = true, e
   ctx.save();
   ctx.beginPath();
   ctx.rect(rx, ry, rw, rh);
-  ctx.fillStyle = '#0f172a';
+  ctx.fillStyle = '#f8fafc';
   ctx.fill();
   ctx.clip();
 
@@ -295,6 +295,11 @@ export function renderSubMediaIntoRect(ctx, img, sub, rect, showBadges = true, e
 
   if (src && srcW > 0 && srcH > 0) {
     ctx.drawImage(src, drawX, drawY, drawW, drawH);
+    if (Math.abs(drawW - rw) > 2 || Math.abs(drawH - rh) > 2) {
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(drawX, drawY, drawW, drawH);
+    }
   } else {
     ctx.fillStyle = '#e2e8f0';
     ctx.fillRect(rx, ry, rw, rh);
@@ -453,23 +458,26 @@ export function renderSubMediaIntoRect(ctx, img, sub, rect, showBadges = true, e
 
   // 5. Flush Corner Badges ("STEP 1" Top-Left in Orange, "P.1.1" / "OK" / "NG" Top-Right)
   if (showBadges) {
-    const tagH = 23;
+    const uiScale = Math.max(0.76, Math.min(1.0, Math.min(rw, rh) / 220));
+    const tagH = Math.round(23 * uiScale);
+    const fontPx = Math.max(10.5, Number((13 * uiScale).toFixed(1)));
+    const padX = Math.round(16 * uiScale);
     if (sub.topLeftBadge) {
-      ctx.font = 'bold 13px "Times New Roman", Times, serif';
-      const wLeft = Math.max(58, ctx.measureText(sub.topLeftBadge).width + 16);
-      drawCornerTag(ctx, sub.topLeftBadge, rx, ry, wLeft, tagH, '#f4a261');
+      ctx.font = `bold ${fontPx}px "Times New Roman", Times, serif`;
+      const wLeft = Math.max(Math.round(56 * uiScale), ctx.measureText(sub.topLeftBadge).width + padX);
+      drawCornerTag(ctx, sub.topLeftBadge, rx, ry, wLeft, tagH, '#f4a261', fontPx);
     }
     if (sub.topRightBadge) {
-      ctx.font = 'bold 13px "Times New Roman", Times, serif';
+      ctx.font = `bold ${fontPx}px "Times New Roman", Times, serif`;
       const txtR = sub.topRightBadge;
-      const wRight = Math.max(42, ctx.measureText(txtR).width + 16);
+      const wRight = Math.max(Math.round(40 * uiScale), ctx.measureText(txtR).width + padX);
       const bgR =
         txtR === 'OK'
           ? '#00b050'
           : txtR === 'NG'
           ? '#ff0000'
           : '#00b0f0';
-      drawCornerTag(ctx, txtR, rx + rw - wRight, ry, wRight, tagH, bgR);
+      drawCornerTag(ctx, txtR, rx + rw - wRight, ry, wRight, tagH, bgR, fontPx);
     }
   }
 

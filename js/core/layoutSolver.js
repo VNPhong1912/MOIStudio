@@ -2,11 +2,12 @@
  * layoutSolver.js
  * Deterministic Spatial Layout Solver for ISO B4 Landscape (250 x 353 mm -> 353mm wide x 250mm high)
  * matching `Mẫu MOI mới` (A1:S54 + Row 55 Sign-off):
- * - Separates main action photos (STEP X, P.X.1, P.X.2...) from OK / NG comparison photos
- * - Packs Step clusters with proportional column weighting (2-photo step gets 2x width of 1-photo step)
+ * - Up to 10 Grid Cells (10 bộ ảnh & Floating TextBox, e.g. 2 rows x 5 columns) per ISO B4 page
+ * - Consolidates OK / NG reference photos together into 1 single Grid Cell (up to 4 small photos per OK/NG cell:
+ *   1 photo -> single box, 2 photos -> 2x1 vertical stack, 3..4 photos -> 2x2 mini-grid, without a TextBox)
+ * - Column-locked balanced row alignment so partial second rows (e.g. 3+2, 4+3, 5+4) align cleanly with row 1 columns
  * - Packages each Step's trilingual instructions into a dedicated Floating TextBox directly beneath its photos
  *   with automatic anti-overflow font step-down (11pt -> min 7.5pt) when text is dense
- * - Stacks OK (top, green corner) and NG (bottom, red corner) in a right-hand comparison column without a TextBox
  * - Dynamically hides Tools/BOM tables when empty so photos receive 100% of A7:S54.
  */
 
@@ -15,6 +16,9 @@ import { aggregateStationBomAndTools } from './bomAggregator.js';
 import { computeStationMetrics } from './lineBalance.js';
 import { isOkNgRole } from './schema.js';
 import { resolveActiveLangOrder } from './labelRegistry.js';
+
+export const MAX_CELLS_PER_PAGE = 10;
+export const MAX_OK_NG_PER_CELL = 4;
 
 export const PAGE_PRESETS = {
   ISO_B4_LANDSCAPE: {
@@ -33,8 +37,8 @@ export const PAGE_PRESETS = {
   }
 };
 
-// Physical Excel B4 Workspace Reference (19 cols A..S * 54.0pt = 1026pt wide; 13.5pt per workspace row)
-export const EXCEL_WS_WIDTH_PT = 19 * 54.0;
+// Physical Excel B4 Workspace Reference (19 cols A..S * 57.75pt = 1097.25pt wide; 13.5pt per workspace row)
+export const EXCEL_WS_WIDTH_PT = 19 * 57.75;
 export const EXCEL_WS_ROW_HT_PT = 13.5;
 
 const CJK_CHAR_RE = /[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/;
@@ -138,131 +142,322 @@ export function solveTextBoxFit(lines, boxWidthPt, boxHeightPt, baseFontPt = 11,
 }
 
 /**
- * Pack weighted step entries into 1 or 2 balanced rows inside [x0 .. x0 + zoneW, y0 .. y0 + zoneH].
+ * Arrange 1..4 small OK/NG reference photos inside a single Grid Cell `cellRect = { x, y, w, h }`.
+ * - 1 photo  -> top-aligned clean box matching adjacent step photo band (~68% of cell height)
+ * - 2 photos -> 2x1 vertical stack (OK top, NG bottom) or 1x2 horizontal split if ultra-wide
+ * - 3..4 photos -> crisp 2x2 mini-grid inside the single cell
  */
-function layoutWeightedStepClusters(stepEntries, zoneRect, wsWidthPt = EXCEL_WS_WIDTH_PT, wsHeightPt = 48 * EXCEL_WS_ROW_HT_PT) {
-  const { x: zx, y: zy, w: zw, h: zh } = zoneRect;
-  if (stepEntries.length === 0) return [];
+function layoutOkNgMiniPhotosInCell(items, cellRect, wsAspect = 1.69) {
+  const { x: cx, y: cy, w: cw, h: ch } = cellRect;
+  const n = items.length;
+  if (n === 0) return [];
 
-  const totalWeight = stepEntries.reduce((a, e) => a + e.weight, 0);
-  const numRows = stepEntries.length > 1 && totalWeight > 3 ? 2 : 1;
+  if (n === 1) {
+    return [
+      {
+        sub: items[0].sub,
+        stepId: items[0].stepId,
+        rect: { x: cx, y: cy, w: cw, h: ch * 0.68 }
+      }
+    ];
+  }
+
+  const cellPhysAspect = (cw * wsAspect) / Math.max(1e-5, ch);
+  if (n === 2) {
+    if (cellPhysAspect > 1.75) {
+      const hGap = 0.007;
+      const subW = (cw - hGap) / 2;
+      return items.map((it, idx) => ({
+        sub: it.sub,
+        stepId: it.stepId,
+        rect: {
+          x: cx + idx * (subW + hGap),
+          y: cy,
+          w: subW,
+          h: ch * 0.72
+        }
+      }));
+    }
+    const vGap = 0.014;
+    const subH = (ch - vGap) / 2;
+    return items.map((it, idx) => ({
+      sub: it.sub,
+      stepId: it.stepId,
+      rect: {
+        x: cx,
+        y: cy + idx * (subH + vGap),
+        w: cw,
+        h: subH
+      }
+    }));
+  }
+
+  // 3 or 4 OK/NG photos -> 2x2 mini-grid inside this single cell
+  const hGap = 0.006;
+  const vGap = 0.012;
+  const miniW = (cw - hGap) / 2;
+  const miniH = (ch - vGap) / 2;
+
+  return items.map((it, idx) => {
+    const col = idx % 2;
+    const row = Math.floor(idx / 2);
+    return {
+      sub: it.sub,
+      stepId: it.stepId,
+      rect: {
+        x: cx + col * (miniW + hGap),
+        y: cy + row * (miniH + vGap),
+        w: miniW,
+        h: miniH
+      }
+    };
+  });
+}
+
+/**
+ * Pack unified grid cells (Step+TextBox clusters + consolidated OK/NG 4-up cells, up to 10 cells/page)
+ * into 1 or 2 column-locked rows inside `zoneRect`.
+ */
+function layoutUnifiedPageGrid(
+  mainStepEntries,
+  okNgEntries,
+  zoneRect,
+  wsWidthPt = EXCEL_WS_WIDTH_PT,
+  wsHeightPt = 48 * EXCEL_WS_ROW_HT_PT
+) {
+  const { x: zx, y: zy, w: zw, h: zh } = zoneRect;
+  const wsAspect = wsWidthPt / Math.max(1, wsHeightPt);
+
+  // Group OK/NG photos into consolidated cells of max 4 small photos per cell
+  const okNgCellGroups = [];
+  for (let i = 0; i < okNgEntries.length; i += MAX_OK_NG_PER_CELL) {
+    okNgCellGroups.push(okNgEntries.slice(i, i + MAX_OK_NG_PER_CELL));
+  }
+
+  const totalCells = mainStepEntries.length + okNgCellGroups.length;
+  if (totalCells === 0) {
+    return { clusters: [], okNgRects: [], okNgCells: [] };
+  }
+
+  const computeStepCellWeight = (photoCount) => {
+    const n = Math.max(1, photoCount);
+    if (n === 1) return 1;
+    if (totalCells <= 3) return Math.min(3, n);
+    if (totalCells <= 6) return Math.min(2.1, 1 + (n - 1) * 0.65);
+    return Math.min(1.55, 1 + (n - 1) * 0.4);
+  };
+
+  const gridCells = [
+    ...mainStepEntries.map((entry) => ({
+      kind: 'STEP_CLUSTER',
+      entry,
+      weight: computeStepCellWeight(entry.mainSubs.length)
+    })),
+    ...okNgCellGroups.map((group, gIdx) => ({
+      kind: 'OK_NG_CELL',
+      items: group,
+      groupIndex: gIdx,
+      weight: 1
+    }))
+  ];
+
+  const totalWeight = gridCells.reduce((a, c) => a + c.weight, 0);
+  const numRows = totalCells >= 4 || (totalCells > 1 && totalWeight > 3.6) ? 2 : 1;
 
   const rows = [];
   if (numRows === 1) {
-    rows.push(stepEntries);
+    rows.push(gridCells);
   } else {
-    const targetHalf = totalWeight / 2;
+    const maxPerRow = Math.max(5, Math.ceil(gridCells.length / 2));
+    const targetHalfW = totalWeight / 2;
     const row1 = [];
     const row2 = [];
-    let acc = 0;
-    stepEntries.forEach((entry, idx) => {
-      if (row1.length === 0 || (acc + entry.weight <= Math.ceil(targetHalf) && idx < stepEntries.length - 1)) {
-        row1.push(entry);
-        acc += entry.weight;
+    let accW = 0;
+
+    gridCells.forEach((cell, idx) => {
+      const remaining = gridCells.length - idx;
+      const mustMoveToRow2 = row1.length >= maxPerRow;
+      const mustKeepRoomForRow2 = idx === gridCells.length - 1 && row2.length === 0;
+      const row2WouldOverflow = remaining > maxPerRow;
+
+      if (
+        !mustMoveToRow2 &&
+        !mustKeepRoomForRow2 &&
+        (row1.length === 0 || row2WouldOverflow || accW + cell.weight * 0.5 <= targetHalfW + 1e-6)
+      ) {
+        row1.push(cell);
+        accW += cell.weight;
       } else {
-        row2.push(entry);
+        row2.push(cell);
       }
     });
+
     rows.push(row1);
     if (row2.length > 0) rows.push(row2);
   }
 
   const actualRows = rows.length;
-  const rowGap = 0.032;
-  // When only 1 row of steps exists, cap height to natural ~68% of workspace so photos & floating textbox stay crisp (not stretched to bottom)
+  const rowGap = 0.028;
+  // When only 1 row exists, cap height to natural 68% of workspace so photos & TextBox stay crisp
   const effectiveZoneH = actualRows === 1 ? Math.min(zh, 0.68) : zh;
   const rowH = (effectiveZoneH - rowGap * (actualRows - 1)) / actualRows;
-  const colGap = 0.018;
+  const colGap = totalCells >= 8 ? 0.013 : 0.016;
+
+  // Determine widest row's unit weight width so partial second rows (3+2, 4+3, 5+4) column-align cleanly with Row 1
+  let widestRowInfo = { count: 1, weight: 1 };
+  for (const rItems of rows) {
+    const rw = rItems.reduce((a, c) => a + c.weight, 0);
+    if (rw > widestRowInfo.weight) {
+      widestRowInfo = { count: rItems.length, weight: rw };
+    }
+  }
+  const refUnitWeightW =
+    (zw - colGap * Math.max(0, widestRowInfo.count - 1)) / Math.max(1, widestRowInfo.weight);
 
   const placedClusters = [];
+  const okNgRects = [];
+  const okNgCells = [];
 
   rows.forEach((rowItems, rIdx) => {
-    const rowWeight = rowItems.reduce((a, e) => a + e.weight, 0);
-    // When single cluster in a single row without filling full width, cap width cleanly if 1 single photo
-    const usableRowW =
-      actualRows === 1 && rowWeight === 1 && zw > 0.75 ? zw * 0.56 : zw;
-    const availW = usableRowW - colGap * (rowItems.length - 1);
+    const rowWeight = rowItems.reduce((a, c) => a + c.weight, 0);
+    let usableRowW = zw;
+
+    if (actualRows === 1) {
+      if (rowItems.length === 1 && rowWeight <= 1.05 && zw > 0.75) {
+        usableRowW = zw * 0.54;
+      } else if (rowItems.length === 2 && rowWeight <= 2.05 && zw > 0.75) {
+        usableRowW = zw * 0.82;
+      }
+    } else if (rowWeight < widestRowInfo.weight - 1e-5) {
+      const naturalW = rowWeight * refUnitWeightW + colGap * Math.max(0, rowItems.length - 1);
+      usableRowW = Math.min(zw, naturalW);
+    }
+
+    const availW = Math.max(0.1, usableRowW - colGap * Math.max(0, rowItems.length - 1));
     const ry = zy + rIdx * (rowH + rowGap);
 
     let curX = zx;
-    for (const item of rowItems) {
-      const cw = availW * (item.weight / rowWeight);
-      const lineCount = Math.max(1, item.compiled.lines.length);
-      // Image-first vertical split: media strip on top, Floating TextBox directly underneath
-      const textFrac = actualRows === 1
-        ? Math.min(0.36, Math.max(0.24, 0.12 + lineCount * 0.065))
-        : Math.min(0.38, Math.max(0.27, 0.14 + lineCount * 0.07));
-      const innerGap = 0.012;
-      const imgH = rowH * (1 - textFrac) - innerGap;
-      const txtH = rowH - imgH - innerGap;
+    for (const cell of rowItems) {
+      const cw = availW * (cell.weight / Math.max(1e-5, rowWeight));
+      const cellRect = { x: curX, y: ry, w: cw, h: rowH };
 
-      // Arrange mainSubs side-by-side inside [curX, ry, cw, imgH]
-      const nPhotos = item.mainSubs.length;
-      const subGap = 0.007;
-      const singlePhotoW = (cw - subGap * (nPhotos - 1)) / nPhotos;
-      const photoRects = item.mainSubs.map((sub, pIdx) => ({
-        sub,
-        stepId: item.step.stepId,
-        rect: {
-          x: curX + pIdx * (singlePhotoW + subGap),
-          y: ry,
-          w: singlePhotoW,
-          h: imgH
-        }
-      }));
+      if (cell.kind === 'STEP_CLUSTER') {
+        const item = cell.entry;
+        const lineCount = Math.max(1, item.compiled.lines.length);
+        const textFrac =
+          actualRows === 1
+            ? Math.min(0.36, Math.max(0.24, 0.12 + lineCount * 0.065))
+            : Math.min(0.38, Math.max(0.27, 0.14 + lineCount * 0.07));
+        const innerGap = 0.011;
+        const imgH = rowH * (1 - textFrac) - innerGap;
+        const txtH = rowH - imgH - innerGap;
 
-      const textBoxRect = {
-        x: curX,
-        y: ry + imgH + innerGap,
-        w: cw,
-        h: txtH
-      };
+        const nPhotos = item.mainSubs.length;
+        const subGap = 0.006;
+        const singlePhotoW = (cw - subGap * (nPhotos - 1)) / nPhotos;
+        const photoRects = item.mainSubs.map((sub, pIdx) => ({
+          sub,
+          stepId: item.step.stepId,
+          rect: {
+            x: curX + pIdx * (singlePhotoW + subGap),
+            y: ry,
+            w: singlePhotoW,
+            h: imgH
+          }
+        }));
 
-      const textFit = solveTextBoxFit(
-        item.compiled.lines,
-        cw * wsWidthPt,
-        txtH * wsHeightPt,
-        11,
-        7.5
-      );
+        const textBoxRect = {
+          x: curX,
+          y: ry + imgH + innerGap,
+          w: cw,
+          h: txtH
+        };
 
-      placedClusters.push({
-        step: item.step,
-        compiled: item.compiled,
-        clusterRect: { x: curX, y: ry, w: cw, h: rowH },
-        photoRects,
-        textBoxRect,
-        fontSizePt: textFit.fontSizePt,
-        tightMargins: textFit.tightMargins,
-        wrappedLines: textFit.wrappedLines,
-        imageHeightPct: Math.round((1 - textFrac) * 100)
-      });
+        const textFit = solveTextBoxFit(
+          item.compiled.lines,
+          cw * wsWidthPt,
+          txtH * wsHeightPt,
+          11,
+          7.5
+        );
+
+        placedClusters.push({
+          step: item.step,
+          compiled: item.compiled,
+          clusterRect: cellRect,
+          photoRects,
+          textBoxRect,
+          fontSizePt: textFit.fontSizePt,
+          tightMargins: textFit.tightMargins,
+          wrappedLines: textFit.wrappedLines,
+          imageHeightPct: Math.round((1 - textFrac) * 100)
+        });
+      } else {
+        // Consolidated OK/NG Cell (occupies 1 cell, up to 4 small photos inside)
+        const miniRects = layoutOkNgMiniPhotosInCell(cell.items, cellRect, wsAspect);
+        okNgCells.push({
+          cellRect,
+          items: miniRects
+        });
+        okNgRects.push(...miniRects);
+      }
 
       curX += cw + colGap;
     }
   });
 
-  return placedClusters;
+  return { clusters: placedClusters, okNgRects, okNgCells };
+}
+
+/**
+ * Paginate station steps so each ISO B4 page holds up to `maxCellsPerPage` (default 10) unified cells,
+ * where each Step+TextBox cluster counts as 1 cell and up to 4 OK/NG photos consolidate into 1 cell.
+ */
+function paginateStepsIntoCells(allSteps, maxCellsPerPage = MAX_CELLS_PER_PAGE) {
+  if (!allSteps || allSteps.length === 0) return [[]];
+  const cap = Math.max(1, Number(maxCellsPerPage) || MAX_CELLS_PER_PAGE);
+
+  const pages = [];
+  let curSteps = [];
+  let curMainClusters = 0;
+  let curOkNgPhotos = 0;
+
+  for (const stp of allSteps) {
+    const subs = stp.subItems || [];
+    const addMain = subs.some((s) => !isOkNgRole(s.role)) ? 1 : 0;
+    const addOkNg = subs.filter((s) => isOkNgRole(s.role)).length;
+
+    const nextMain = curMainClusters + addMain;
+    const nextOkNg = curOkNgPhotos + addOkNg;
+    const nextOkNgCells = nextOkNg > 0 ? Math.ceil(nextOkNg / MAX_OK_NG_PER_CELL) : 0;
+    const nextTotalCells = nextMain + nextOkNgCells;
+
+    if (curSteps.length > 0 && nextTotalCells > cap) {
+      pages.push(curSteps);
+      curSteps = [stp];
+      curMainClusters = addMain;
+      curOkNgPhotos = addOkNg;
+    } else {
+      curSteps.push(stp);
+      curMainClusters = nextMain;
+      curOkNgPhotos = nextOkNg;
+    }
+  }
+
+  if (curSteps.length > 0) pages.push(curSteps);
+  return pages;
 }
 
 /**
  * Solve complete visual & Excel A1:S55 layout descriptors for a Station's MOI page(s).
  */
-export function solveStationPages(station, project, maxStepsPerPage = 8) {
+export function solveStationPages(station, project, maxStepsPerPage = MAX_CELLS_PER_PAGE) {
   const pagePreset = PAGE_PRESETS.ISO_B4_LANDSCAPE;
   const bomAndTools = aggregateStationBomAndTools(station);
   const metrics = computeStationMetrics(station, project);
 
   const allSteps = station.steps || [];
-  const pageChunks = [];
-  if (allSteps.length === 0) {
-    pageChunks.push([]);
-  } else {
-    for (let i = 0; i < allSteps.length; i += maxStepsPerPage) {
-      pageChunks.push(allSteps.slice(i + 0, i + maxStepsPerPage));
-    }
-  }
-
+  const pageChunks = paginateStepsIntoCells(allSteps, maxStepsPerPage);
   const totalPages = pageChunks.length;
 
   return pageChunks.map((stepsOnPage, pIdx) => {
@@ -287,7 +482,6 @@ export function solveStationPages(station, project, maxStepsPerPage = 8) {
     const wsWidthPt = EXCEL_WS_WIDTH_PT;
     const wsHeightPt = totalWsRows * EXCEL_WS_ROW_HT_PT;
 
-    // Separate Main Step photos vs OK/NG reference photos on this page
     const mainStepEntries = [];
     const okNgEntries = [];
 
@@ -303,13 +497,12 @@ export function solveStationPages(station, project, maxStepsPerPage = 8) {
         mainStepEntries.push({
           step: stp,
           mainSubs,
-          compiled: compileStepContent(stp, project),
-          weight: Math.min(3, Math.max(1, mainSubs.length))
+          compiled: compileStepContent(stp, project)
         });
       }
     }
 
-    // Sort OK before NG in vertical comparison column
+    // Sort OK before NG inside the consolidated OK/NG cell(s)
     okNgEntries.sort((a, b) => {
       const rankA = a.sub.role === 'OK_SAMPLE' ? 0 : 1;
       const rankB = b.sub.role === 'OK_SAMPLE' ? 0 : 1;
@@ -318,45 +511,20 @@ export function solveStationPages(station, project, maxStepsPerPage = 8) {
 
     const padX = 0.012;
     const padY = 0.016;
-    const hasOkNgCol = okNgEntries.length > 0;
-    const okColW = hasOkNgCol ? (mainStepEntries.length > 0 ? 0.275 : 0.45) : 0;
-    const colSplitGap = hasOkNgCol && mainStepEntries.length > 0 ? 0.025 : 0;
-    const mainZoneW = 1 - padX * 2 - okColW - colSplitGap;
 
-    const clusters = layoutWeightedStepClusters(
+    const { clusters, okNgRects, okNgCells } = layoutUnifiedPageGrid(
       mainStepEntries,
+      okNgEntries,
       {
         x: padX,
         y: padY,
-        w: Math.max(0.2, mainZoneW),
+        w: 1 - padX * 2,
         h: 1 - padY * 2
       },
       wsWidthPt,
       wsHeightPt
     );
 
-    // Place OK / NG vertical comparison stack on the right (no TextBox!)
-    const okNgRects = [];
-    if (hasOkNgCol) {
-      const ox = 1 - padX - okColW;
-      const nRefs = okNgEntries.length;
-      const vGap = 0.045;
-      const maxSingleH = nRefs === 1 ? 0.42 : Math.min(0.41, (1 - padY * 2 - vGap * (nRefs - 1)) / nRefs);
-      okNgEntries.forEach((item, idx) => {
-        okNgRects.push({
-          sub: item.sub,
-          stepId: item.stepId,
-          rect: {
-            x: ox,
-            y: padY + idx * (maxSingleH + vGap),
-            w: okColW,
-            h: maxSingleH
-          }
-        });
-      });
-    }
-
-    // Station multi-line description matching `Mẫu MOI mới`
     const activeLangs = resolveActiveLangOrder(project?.meta);
     const hdrLangs = activeLangs.length <= 2 ? activeLangs : ['zh', 'vi'];
     const stDescParts = hdrLangs.map((lg) => station.stationTitle?.[lg]).filter(Boolean);
@@ -366,6 +534,8 @@ export function solveStationPages(station, project, maxStepsPerPage = 8) {
       totalPages,
       pageLabel: `${pageNo}/${totalPages}`,
       pagePreset,
+      wsWidthPt,
+      wsHeightPt,
       header: {
         brandText: project?.meta?.brandText ?? 'LITEON®',
         brandLogoDataUrl: project?.meta?.brandLogoDataUrl || '',
@@ -390,12 +560,10 @@ export function solveStationPages(station, project, maxStepsPerPage = 8) {
         approvedBy1: project?.meta?.approvedBy1 || '',
         approvedBy2: project?.meta?.approvedBy2 || ''
       },
-      // Legacy-compatible `cells` alias + spatial `clusters` & `okNgRects`
       cells: clusters,
       clusters,
       okNgRects,
-      // Exact Excel row allocation on A1:S55:
-      // Rows 1..6 = Header, Rows 7..(54 - totalTableRows) = Workspace, Rows (55 - totalTableRows)..54 = Tools/BOM, Row 55 = Sign-off
+      okNgCells,
       workspaceStartRow,
       workspaceEndRow,
       bomAndTools: pageBomTools

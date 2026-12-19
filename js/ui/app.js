@@ -52,7 +52,7 @@ import {
 
 import { compileStepContent } from '../core/clauseCompiler.js';
 import { computeStepCtSec, computeStationMetrics } from '../core/lineBalance.js';
-import { solveStationPages } from '../core/layoutSolver.js';
+import { solveStationPages, MAX_CELLS_PER_PAGE } from '../core/layoutSolver.js';
 import {
   idbGet,
   idbSet,
@@ -1980,7 +1980,9 @@ function renderBottomPillBar() {
         const lbl = findActionLabelById(sub.actionLabelId, state.project);
         const textTag = isGrouped
           ? sub.badge
-          : `${stp.stepNo} · ${isOkNgRole(sub.role) ? sub.badge : lbl.shortName.vi}`;
+          : isOkNgRole(sub.role)
+          ? sub.badge
+          : `${stp.stepNo} · ${lbl.shortName.vi}`;
         const tip = isGrouped
           ? 'Nhấn giữ 0.5s để Tách · Chuột phải mở Menu'
           : 'Kéo đổi chỗ · Kéo giữ đè 0.45s để Gộp · Chuột phải mở Menu';
@@ -1999,9 +2001,10 @@ function renderBottomPillBar() {
       };
 
       if (isGrouped) {
+        const grpLabel = stp.stepNo > 0 ? `#${stp.stepNo}` : 'OK/NG';
         return `
           <div class="pill-group-capsule" data-drop-step="${stp.stepId}">
-            <span class="pill-group-num">#${stp.stepNo}</span>
+            <span class="pill-group-num">${grpLabel}</span>
             ${stp.subItems.map(renderPill).join('')}
           </div>
         `;
@@ -2569,7 +2572,7 @@ function renderDraftingStage() {
     return;
   }
 
-  const pages = solveStationPages(station, state.project, 8);
+  const pages = solveStationPages(station, state.project, MAX_CELLS_PER_PAGE);
   const scale = state.zoomPct / 100;
   const toolArmed = state.sheetTool !== 'SELECT';
   const glideCls =
@@ -2585,6 +2588,8 @@ function renderDraftingStage() {
       const h = pg.header;
       const fgDisplay = String(h.fgPn || '').toUpperCase().startsWith('FG') ? h.fgPn : `FG PN: ${h.fgPn}`;
       const floatingElements = [];
+      const estWsW = 1117;
+      const estWsH = Math.max(260, 637 - (pg.bomAndTools?.totalTableRows || 0) * 21);
 
       if (pg.clusters.length === 0 && pg.okNgRects.length === 0) {
         floatingElements.push(
@@ -2602,9 +2607,12 @@ function renderDraftingStage() {
           for (const pItem of cluster.photoRects) {
             const r = pItem.rect;
             const isAct = pItem.sub.subId === state.activeSubId;
+            const initW = Math.max(96, Math.round(estWsW * r.w * 1.75));
+            const initH = Math.max(72, Math.round(estWsH * r.h * 1.75));
             floatingElements.push(
               `<canvas class="moi-floating-photo ${isAct ? 'active-sub' : ''} ${toolArmed ? 'tool-armed' : ''}"
-                 width="580" height="400"
+                 width="${initW}" height="${initH}"
+                 data-rw="${r.w}" data-rh="${r.h}"
                  style="left:${(r.x * 100).toFixed(2)}%; top:${(r.y * 100).toFixed(2)}%; width:${(r.w * 100).toFixed(2)}%; height:${(r.h * 100).toFixed(2)}%;"
                  data-step-id="${cluster.step.stepId}"
                  data-sub-id="${pItem.sub.subId}"></canvas>`
@@ -2632,9 +2640,12 @@ function renderDraftingStage() {
         for (const refItem of pg.okNgRects) {
           const r = refItem.rect;
           const isAct = refItem.sub.subId === state.activeSubId;
+          const initRefW = Math.max(96, Math.round(estWsW * r.w * 1.75));
+          const initRefH = Math.max(72, Math.round(estWsH * r.h * 1.75));
           floatingElements.push(
             `<canvas class="moi-floating-photo ${isAct ? 'active-sub' : ''} ${toolArmed ? 'tool-armed' : ''}"
-               width="560" height="380"
+               width="${initRefW}" height="${initRefH}"
+               data-rw="${r.w}" data-rh="${r.h}"
                style="left:${(r.x * 100).toFixed(2)}%; top:${(r.y * 100).toFixed(2)}%; width:${(r.w * 100).toFixed(2)}%; height:${(r.h * 100).toFixed(2)}%;"
                data-step-id="${refItem.stepId}"
                data-sub-id="${refItem.sub.subId}"></canvas>`
@@ -2782,7 +2793,24 @@ function renderDraftingStage() {
     const sub = stp?.subItems.find((m) => m.subId === cvs.dataset.subId);
     if (!sub) return;
 
+    const syncCanvasBufferToCssBox = () => {
+      const liveW = cvs.offsetWidth;
+      const liveH = cvs.offsetHeight;
+      if (liveW > 12 && liveH > 12) {
+        const dpr = Math.min(2.25, Math.max(1.65, window.devicePixelRatio || 1.75));
+        const maxDim = Math.max(liveW, liveH) * dpr;
+        const scalePx = maxDim > 960 ? (960 / maxDim) * dpr : dpr;
+        const targetW = Math.max(80, Math.round(liveW * scalePx));
+        const targetH = Math.max(60, Math.round(liveH * scalePx));
+        if (Math.abs(cvs.width - targetW) > 1 || Math.abs(cvs.height - targetH) > 1) {
+          cvs.width = targetW;
+          cvs.height = targetH;
+        }
+      }
+    };
+
     const drawCanvas = () => {
+      syncCanvasBufferToCssBox();
       const ctx = cvs.getContext('2d');
       ctx.clearRect(0, 0, cvs.width, cvs.height);
       const cached = state.imageCache.get(sub.imageDataUrl) || null;

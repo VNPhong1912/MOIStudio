@@ -156,12 +156,13 @@ export function reindexStation(station) {
     (stp) => stp && Array.isArray(stp.subItems) && stp.subItems.length > 0
   );
 
-  station.steps.forEach((stp, sIdx) => {
-    const stepNo = sIdx + 1;
-    stp.stepNo = stepNo;
+  let mainStepCounter = 0;
 
+  station.steps.forEach((stp) => {
     const mainSubs = stp.subItems.filter((sub) => !isOkNgRole(sub.role));
     const okNgSubs = stp.subItems.filter((sub) => isOkNgRole(sub.role));
+    const stepNo = mainSubs.length > 0 ? ++mainStepCounter : 0;
+    stp.stepNo = stepNo;
 
     const isMultiMain = mainSubs.length > 1;
     mainSubs.forEach((sub, mIdx) => {
