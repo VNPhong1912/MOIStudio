@@ -332,9 +332,54 @@ export function createProject(overrides = {}) {
     labelOverrides: overrides.labelOverrides ? { ...overrides.labelOverrides } : {},
     polarityOverrides: overrides.polarityOverrides ? { ...overrides.polarityOverrides } : {},
     customActionLabels: overrides.customActionLabels ? [...overrides.customActionLabels] : [],
-    deletedBuiltinIds: overrides.deletedBuiltinIds ? [...overrides.deletedBuiltinIds] : []
+    deletedBuiltinIds: overrides.deletedBuiltinIds ? [...overrides.deletedBuiltinIds] : [],
+    customGlossary: overrides.customGlossary ? [...overrides.customGlossary] : []
   };
   return reindexProject(project);
+}
+
+/**
+ * Add or update a trilingual custom shop-floor glossary entry inside `project.customGlossary`.
+ */
+export function upsertCustomGlossaryTerm(project, entry) {
+  if (!project || !entry) return null;
+  const vi = String(entry.vi || '').trim();
+  if (!vi) return null;
+  project.customGlossary = Array.isArray(project.customGlossary) ? project.customGlossary : [];
+  const aliases = Array.isArray(entry.aliases)
+    ? entry.aliases.map((a) => String(a || '').trim()).filter(Boolean)
+    : typeof entry.aliases === 'string'
+    ? entry.aliases.split(/[,;|]+/).map((a) => a.trim()).filter(Boolean)
+    : [];
+  const cleanEntry = {
+    track: String(entry.track || 'AS').toUpperCase(),
+    vi,
+    zh: String(entry.zh || '').trim(),
+    en: String(entry.en || '').trim(),
+    aliases,
+    isCustom: true
+  };
+  const norm = vi.toLowerCase();
+  const idx = project.customGlossary.findIndex((g) => String(g?.vi || '').trim().toLowerCase() === norm);
+  if (idx >= 0) {
+    project.customGlossary[idx] = cleanEntry;
+  } else {
+    project.customGlossary.push(cleanEntry);
+  }
+  return cleanEntry;
+}
+
+/**
+ * Remove a custom shop-floor glossary entry by Vietnamese key.
+ */
+export function deleteCustomGlossaryTerm(project, termVi) {
+  if (!project || !Array.isArray(project.customGlossary)) return false;
+  const norm = String(termVi || '').trim().toLowerCase();
+  const before = project.customGlossary.length;
+  project.customGlossary = project.customGlossary.filter(
+    (g) => String(g?.vi || '').trim().toLowerCase() !== norm
+  );
+  return project.customGlossary.length !== before;
 }
 
 export function createStation(stationCode = 'ASSY130', overrides = {}) {
@@ -476,6 +521,7 @@ export function pickDefaultActionForUpload(station, photoOffsetIndex = 0, libOrP
   const existingStepCount = (station.steps || []).length + photoOffsetIndex;
   const fam = station.family;
 
+  if (fam === 'SMT') return existingStepCount === 0 ? 'SMT_PRINT_SPI' : 'SMT_PICK_PLACE';
   if (fam === 'INPUT') return existingStepCount === 0 ? 'IN_PLACE_CARRIER' : 'DIP_INSERT_STD';
   if (fam === 'HI_DIP') return 'DIP_INSERT_POLAR';
   if (fam === 'WAVE') return existingStepCount === 0 ? 'WS_LOAD_CHAIN' : 'WS_UNLOAD_CARRIER';

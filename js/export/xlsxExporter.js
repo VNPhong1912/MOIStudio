@@ -774,6 +774,7 @@ export async function exportProjectToXlsx(project) {
   const projectTpl = resolveSheetTemplateMetrics(project?.meta);
 
   for (const station of project.stations || []) {
+    if (!station || station.kind === 'MACHINE' || station.machineAssetId) continue;
     const pages = solveStationPages(station, project, MAX_CELLS_PER_PAGE);
     for (const page of pages) {
       const rawTab = pages.length > 1 ? `${station.stationCode}_${page.pageNo}` : station.stationCode;

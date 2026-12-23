@@ -79,14 +79,18 @@ export async function saveGlobalLibraryFromProject(project) {
     labelOverrides: project.labelOverrides || {},
     polarityOverrides: project.polarityOverrides || {},
     customActionLabels: project.customActionLabels || [],
-    deletedBuiltinIds: project.deletedBuiltinIds || []
+    deletedBuiltinIds: project.deletedBuiltinIds || [],
+    customGlossary: Array.isArray(project.customGlossary) ? project.customGlossary : []
   };
   await idbSet('kv', 'global_library_v1', libPayload);
 }
 
 export async function applyGlobalLibraryToProject(project) {
   const savedLib = await idbGet('kv', 'global_library_v1');
-  if (!savedLib) return project;
+  if (!savedLib) {
+    project.customGlossary = Array.isArray(project.customGlossary) ? project.customGlossary : [];
+    return project;
+  }
 
   // When upgrading from schema v1 -> v2, reset stale verbose v1 built-in overrides
   // so the concise v2 process library takes effect immediately, while keeping all custom labels!
@@ -119,6 +123,19 @@ export async function applyGlobalLibraryToProject(project) {
       });
     }
   }
+
+  // Merge custom glossary terms safely (project terms win on same Vietnamese key)
+  const mergedGlossaryMap = new Map();
+  for (const term of savedLib.customGlossary || []) {
+    const k = String(term?.vi || '').trim().toLowerCase();
+    if (k) mergedGlossaryMap.set(k, term);
+  }
+  for (const term of project.customGlossary || []) {
+    const k = String(term?.vi || '').trim().toLowerCase();
+    if (k) mergedGlossaryMap.set(k, term);
+  }
+  project.customGlossary = Array.from(mergedGlossaryMap.values());
+
   if (!isCurrentSchema) {
     await saveGlobalLibraryFromProject(project);
   }

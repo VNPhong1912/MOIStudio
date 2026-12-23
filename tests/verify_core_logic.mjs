@@ -38,6 +38,20 @@ import {
   compileStepContent
 } from '../js/core/clauseCompiler.js';
 import {
+  DEFAULT_INLINE_MACHINES,
+  loadMachineLibrary,
+  validateMachineAlias,
+  updateMachineAlias,
+  upsertCustomMachine,
+  resolveMachineEntry,
+  createMachineFlowNode
+} from '../js/core/machineLibrary.js';
+import {
+  MOI_BRIDGE_SCHEMA,
+  buildMoiToLayoutPayload,
+  applyLayoutFeedbackToMoiProject
+} from '../js/export/modelLayoutBridge.js';
+import {
   aggregateStationBomAndTools
 } from '../js/core/bomAggregator.js';
 import {
@@ -63,6 +77,38 @@ import {
 import {
   buildDemoPthLineProject
 } from '../js/storage/idbStore.js';
+import {
+  COPILOT_TRACK_ORDER,
+  MASTER_SHOP_FLOOR_GLOSSARY,
+  TRAD_TO_SIMP_ZH_MAP
+} from '../js/core/copilotKnowledgeData.js';
+import {
+  getActionLabelsByCopilotTrack
+} from '../js/core/labelRegistry.js';
+import {
+  upsertCustomGlossaryTerm,
+  deleteCustomGlossaryTerm
+} from '../js/core/schema.js';
+import {
+  getEffectiveGlossary,
+  localizeTermForLang,
+  dedupePhraseOverlap
+} from '../js/core/clauseCompiler.js';
+import {
+  detectCopilotTrackFromContext,
+  extractProtectedTokens,
+  splitRawByPxyClauses,
+  matchClauseLocally,
+  analyzeExtractedBoxesTier1,
+  parseCopilotTableOutput,
+  compileAndAuditMergedBoxes,
+  normalizeTraditionalToSimplifiedZh
+} from '../js/core/copilotLocalMatcher.js';
+import {
+  buildTrackInstructionsMd,
+  buildTrackLibraryXlsxEntries,
+  buildBenchmark20XlsxEntries
+} from '../js/export/copilotPackExporter.js';
 
 let passed = 0;
 function test(name, fn) {
@@ -196,9 +242,9 @@ test('Edit library templates and reorder languages dynamically (Meanee style)', 
     baseCtSec: 1.5,
     perUnitCtSec: 3.0,
     templates: {
-      vi: 'Cắm liệu[[ {partName}]] ({partCode})[[ vào {locations}]][[ theo hướng {polarityText}]]',
-      zh: '插件[[{partName}]]（{partCode}）[[至 {locations}]][[（{polarityText}）]]',
-      en: 'Insert[[ {partName}]] ({partCode})[[ into {locations}]][[ ({polarityText})]]'
+      vi: 'Cắm liệu[[ {partName}]] ({partCode})[[ {posText}]][[ theo hướng {polarityText}]]',
+      zh: '[[{posText}]]插件[[{partName}]]（{partCode}）[[（{polarityText}）]]',
+      en: 'Insert[[ {partName}]] ({partCode})[[ {posText}]][[ ({polarityText})]]'
     }
   });
   savePolarityOverride(proj, 'WHITE_STRIPE', {
@@ -226,7 +272,7 @@ test('Edit library templates and reorder languages dynamically (Meanee style)', 
   const comp = compileStepContent(step, proj);
   assert.equal(comp.lines[0].lang, 'en');
   assert.equal(comp.lines[1].lang, 'vi');
-  assert.equal(comp.lines[1].text, 'Cắm liệu vào C10, C11 theo hướng vạch trắng về dấu (-).');
+  assert.equal(comp.lines[1].text, 'Cắm liệu tại 2 vị trí theo hướng vạch trắng về dấu (-).');
   assert.equal(computeStepCtSec(step, proj), 7.5);
 
   resetOrDeleteActionLabel(proj, 'DIP_INSERT_POLAR');
@@ -255,19 +301,23 @@ test('Split P.1.2 back into standalone Step 2 and compile custom label', () => {
   assert.ok(!compCustom.instructionsByLang.vi.includes('GL-01'));
 });
 
-// 6. Zero Part Codes in Built-in & Demo Operation Text while Preserved in BOM Table
-test('Never print BOM Part Code (partCode) inside operation Floating TextBoxes while keeping BOM aggregation intact', () => {
+// 6. Zero Part Codes, Tool Specs, or Raw PCB Coords in Operation Text while Preserved in Bottom Tables
+test('Never print BOM Part Code, Tool Spec, or Raw PCB Coords inside Floating TextBoxes while keeping BOM/Tool tables intact', () => {
   const demo = buildDemoPthLineProject();
   for (const st of demo.stations) {
-    const bomCodes = aggregateStationBomAndTools(st)
-      .bom.map((b) => b.partCode)
-      .filter(Boolean);
+    const agg = aggregateStationBomAndTools(st);
+    const bomCodes = agg.bom.map((b) => b.partCode).filter(Boolean);
+    const toolSpecs = agg.tools.map((t) => t.spec).filter(Boolean);
     for (const stp of st.steps) {
       const comp = compileStepContent(stp, demo);
       for (const ln of comp.lines) {
         for (const code of bomCodes) {
           assert.ok(!ln.text.includes(code), `Part code ${code} leaked into text: ${ln.text}`);
         }
+        for (const sp of toolSpecs) {
+          assert.ok(!ln.text.includes(sp), `Tool spec ${sp} leaked into text: ${ln.text}`);
+        }
+        assert.ok(!/\b(?:EC\d+|CN\d+|T1)\b/.test(ln.text), `Raw PCB coord leaked into text: ${ln.text}`);
       }
     }
   }
@@ -739,17 +789,299 @@ test('Compute exact HC-weighted LOB%, UPPH, Shift Capacity, and build 2-sheet fo
 
   const s1 = built.zipEntries.find((e) => e.path === 'xl/worksheets/sheet1.xml').content;
   const s2 = built.zipEntries.find((e) => e.path === 'xl/worksheets/sheet2.xml').content;
+  const styles = built.zipEntries.find((e) => e.path === 'xl/styles.xml').content;
   const ch = built.zipEntries.find((e) => e.path === 'xl/charts/chart1.xml').content;
-  assert.ok(s1.includes('SUMIF(Step_Detail!$B$5:$B$6,B28,Step_Detail!$L$5:$L$6)'));
-  assert.ok(s1.includes('IF(J5*N4&gt;0,J6/(J5*N4),0)'));
-  assert.ok(s2.includes('IF(ISNUMBER(K5),K5,J5)'));
-  assert.ok(ch.includes('<c:barChart>') && ch.includes('<c:lineChart>'));
+  // Strict Times New Roman 11pt check (zero Calibri)
+  assert.ok(styles.includes('<name val="Times New Roman"/>') && !styles.includes('Calibri'));
+  assert.ok(ch.includes('typeface="Times New Roman"') && !ch.includes('Calibri'));
+  // Zero Step / P.X.Y clutter inside Line Balance Excel
+  assert.ok(!s1.includes('Step_Detail') && !s2.includes('P.1.1') && !s2.includes('STEP 1'));
+  // Live cross-sheet INDEX/MATCH from Time_Study, HC-weighted LOB%, DataBar, per-bar color <c:dPt>, and T1..T5 stopwatch formula
+  assert.ok(s1.includes('INDEX(Time_Study!$K$5:$K$6,MATCH(B29,Time_Study!$B$5:$B$6,0))'));
+  assert.ok(s1.includes('IF(J5*M4&gt;0,J6/(J5*M4),0)'));
+  assert.ok(s1.includes('<dataBar minLength="0" maxLength="100">'));
+  assert.ok(s2.includes('IF(COUNT(F5:J5)&gt;0,ROUND(AVERAGE(F5:J5),2),E5)'));
+  assert.ok(ch.includes('<c:barChart>') && ch.includes('<c:lineChart>') && ch.includes('<c:dPt>'));
 
   // Empty project edge case must not produce inverted cell ranges ($B$5:$B$4)
   const emptyProj = createProject({ stations: [] });
   const emptyBuilt = buildLineBalanceWorkbookEntries(emptyProj);
   const emptyS1 = emptyBuilt.zipEntries.find((e) => e.path === 'xl/worksheets/sheet1.xml').content;
-  assert.ok(emptyS1.includes('Step_Detail!$B$5:$B$5'), 'Empty project must keep valid non-inverted SUMIF range');
+  assert.ok(emptyS1.includes('Time_Study!$K$5:$K$5'), 'Empty project must keep valid non-inverted Time_Study range');
+});
+
+test('Inline Machine Library (immutable assetId + editable aliasCode), HC=0 Exclusion & 2-Way 3D Bridge', () => {
+  const lib = loadMachineLibrary();
+  assert.ok(lib.length >= 28, 'Built-in inline machine library must have 28 entries including JIGLOAD and Wave 40 machines');
+  assert.equal(resolveMachineEntry('JIGLOAD', lib)?.assetId, 'VIRTUAL_JIGLOAD_STATION', 'JIGLOAD machine must map to VIRTUAL_JIGLOAD_STATION');
+  assert.ok(!lib.some((m) => m.assetId === 'MCH_ICT_FCT_01'), 'OP-tended ICT/FCT must be excluded from Inline Machine Library');
+
+  // Alias collision guard blocks OP station patterns and duplicate aliases
+  const badOp = validateMachineAlias(lib, 'MCH_WAVE_SOLDER_PTH_01', 'HI1');
+  assert.equal(badOp.ok, false, 'Alias colliding with OP station code HI1 must be rejected');
+  const dupAlias = validateMachineAlias(lib, 'MCH_WAVE_SOLDER_PTH_01', 'FLUX');
+  assert.equal(dupAlias.ok, false, 'Alias colliding with existing machine FLUX must be rejected');
+
+  // Renaming aliasCode NEVER mutates canonical immutable assetId or defaultCode
+  const renamed = updateMachineAlias('MCH_WAVE_SOLDER_PTH_01', 'HAN_SONG', {}, lib);
+  assert.equal(renamed.ok, true);
+  assert.equal(renamed.entry.assetId, 'MCH_WAVE_SOLDER_PTH_01');
+  assert.equal(renamed.entry.defaultCode, 'WAVE');
+  assert.equal(renamed.entry.aliasCode, 'HAN_SONG');
+  assert.equal(resolveMachineEntry('HAN_SONG', renamed.entries)?.assetId, 'MCH_WAVE_SOLDER_PTH_01');
+  assert.equal(resolveMachineEntry('WAVE', renamed.entries)?.assetId, 'MCH_WAVE_SOLDER_PTH_01');
+
+  // Custom machine entry creation
+  const added = upsertCustomMachine(
+    { aliasCode: 'UV_OVEN', displayName: 'Lò sấy UV', category: 'SOLDER', lengthMm: 1500, defaultCtSec: 6 },
+    renamed.entries
+  );
+  assert.equal(added.ok, true);
+  assert.equal(added.entry.assetId, 'CUSTOM_UV_OVEN');
+
+  // Build hybrid PTH line with OP stations + Inline Machine nodes
+  const hi1 = createStation('HI1');
+  hi1.hc = 2;
+  hi1.ctManualSec = 24;
+  const sub1 = addImageToStation(createProject({ stations: [hi1] }), hi1.stationId, {
+    naturalWidth: 800,
+    naturalHeight: 600,
+    imageDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+  }).sub;
+  sub1.params.partCode = 'CAP-470UF';
+  sub1.params.partName = 'Tụ điện 470uF';
+  sub1.params.toolName = 'Kìm cắt chân';
+
+  const waveEntry = resolveMachineEntry('MCH_WAVE_SOLDER_PTH_01', added.entries);
+  const fluxEntry = resolveMachineEntry('MCH_FLUX_SPRAY_01', added.entries);
+  const unjigEntry = resolveMachineEntry('VIRTUAL_UNJIG_STATION', added.entries);
+  const tu1 = createStation('TU1');
+  tu1.hc = 1;
+  tu1.ctManualSec = 10;
+
+  const hybridProj = createProject({
+    meta: { modelName: 'PTH-DEMO-01', taktTimeSec: 15 },
+    stations: [
+      hi1,
+      createMachineFlowNode(fluxEntry),
+      createMachineFlowNode(waveEntry),
+      createMachineFlowNode(unjigEntry),
+      tu1
+    ]
+  });
+
+  // Inline machine nodes must NOT distort Direct-OP HC or LOB% or Line Balance workbook rows
+  const lb = computeLineBalance(hybridProj);
+  assert.equal(lb.stationCount, 2, 'Only 2 OP stations counted in Line Balance');
+  assert.equal(lb.totalHc, 3, 'Inline machines have HC=0 and must not be added to totalHc');
+  const lbWb = buildLineBalanceWorkbookEntries(hybridProj);
+  const s1Xml = lbWb.zipEntries.find((e) => e.path === 'xl/worksheets/sheet1.xml').content;
+  assert.ok(!s1Xml.includes('HAN_SONG') && !s1Xml.includes('FLUX'), 'Line Balance sheet must exclude HC=0 machine nodes');
+
+  // Build lightweight moi_line_bridge_v1 payload -> zero base64 blobs, preserves exact 5-node flow order
+  const bridge = buildMoiToLayoutPayload(hybridProj, added.entries);
+  const serialized = JSON.stringify(bridge);
+  assert.equal(bridge.schema, MOI_BRIDGE_SCHEMA);
+  assert.ok(!serialized.includes('data:image/'), 'Bridge payload must NEVER carry base64 images');
+  assert.equal(bridge.stations.length, 5, 'Flow order preserves all 5 nodes (2 OP + 3 Machine)');
+  assert.equal(bridge.stations[0].kind, 'OP');
+  assert.equal(bridge.stations[0].bomParts.length, 1);
+  assert.equal(bridge.stations[0].bomParts[0].partCode, 'CAP-470UF');
+  assert.equal(bridge.stations[2].kind, 'MACHINE');
+  assert.equal(bridge.stations[2].stationCode, 'HAN_SONG');
+  assert.equal(bridge.stations[2].machineAssetId, 'MCH_WAVE_SOLDER_PTH_01');
+  assert.equal(bridge.stations[3].isVirtualUnjig, true);
+  assert.equal(bridge.stations[3].hasDefaultOp, true);
+
+  // Reverse feedback LAYOUT_TO_MOI updates OP HC & C.T. cleanly while leaving MACHINE nodes untouched
+  const fbRes = applyLayoutFeedbackToMoiProject(hybridProj, {
+    lineCode: 'PTH-DEMO-01',
+    stations: [
+      { stationCode: 'HI1', actualHc: 3, simulatedCtSec: 27.5 },
+      { stationCode: 'TU1', actualHc: 2, simulatedCtSec: 12.0 }
+    ]
+  });
+  assert.equal(fbRes.updatedCount, 2);
+  assert.equal(hybridProj.stations[0].hc, 3);
+  assert.equal(hybridProj.stations[0].ctManualSec, 27.5);
+  assert.equal(hybridProj.stations[2].hc, 0, 'Machine node HC remains 0');
+});
+
+// 18. 6-Track Copilot Knowledge Core, 130+ Glossary Integrity, Dedupe & Custom Glossary
+test('Glossary 130+ terms (zero Traditional ZH leaks), 6 Copilot tracks, dedupePhraseOverlap & customGlossary', () => {
+  assert.ok(MASTER_SHOP_FLOOR_GLOSSARY.length >= 120, 'Master glossary must contain at least 120 shop-floor terms');
+  assert.ok(BUILTIN_ACTION_LABELS.length >= 46, 'Registry must expose all 46 built-in labels including SMT');
+
+  // Verify zero Traditional Chinese characters inside built-in glossary ZH column
+  for (const term of MASTER_SHOP_FLOOR_GLOSSARY) {
+    for (const ch of term.zh) {
+      assert.ok(!TRAD_TO_SIMP_ZH_MAP[ch], `Glossary ZH "${term.zh}" contains Traditional char "${ch}"`);
+    }
+  }
+
+  // Verify every specialist track has labels, rich self-contained Instructions (within 8000-char M365 Copilot Agent limit), and 5 flat Excel sheets
+  const proj = createProject();
+  for (const tid of COPILOT_TRACK_ORDER) {
+    const { primary } = getActionLabelsByCopilotTrack(tid, proj);
+    assert.ok(primary.length >= 4, `Track ${tid} must have >= 4 primary labels`);
+    const md = buildTrackInstructionsMd(tid, proj);
+    assert.ok(md.length >= 3500 && md.length <= 8000, `Instructions_${tid}.md must be rich (3500..8000 chars, got ${md.length})`);
+    assert.ok(md.includes('BỐI CẢNH CỦA NGƯỜI DÙNG'), `Instructions_${tid}.md must explain user context`);
+    assert.ok(md.includes('MỤC TIÊU CỦA NGƯỜI DÙNG'), `Instructions_${tid}.md must explain user goal`);
+    assert.ok(md.includes('NHIỆM VỤ CỤ THỂ CỦA COPILOT'), `Instructions_${tid}.md must define strict Copilot mission`);
+    assert.ok(md.includes('VÍ DỤ MẪU THỰC TẾ'), `Instructions_${tid}.md must include inline worked examples`);
+    const entries = buildTrackLibraryXlsxEntries(tid, proj);
+    assert.ok(entries.some((e) => e.path === 'xl/worksheets/sheet5.xml'), `Library_${tid}.xlsx must have 5 flat sheets`);
+  }
+
+  // Verify benchmark 20 cases workbook entries
+  const bench = buildBenchmark20XlsxEntries();
+  assert.ok(bench.some((e) => e.path === 'xl/worksheets/sheet2.xml'));
+
+  // Verify custom glossary upsert, localization, dedupePhraseOverlap, and delete
+  upsertCustomGlossaryTerm(proj, {
+    track: 'AS',
+    vi: 'nắp chụp chống bụi',
+    zh: '防尘盖',
+    en: 'dust cap',
+    aliases: ['nắp bịt bụi']
+  });
+  assert.equal(localizeTermForLang('nắp bịt bụi', 'zh', proj), '防尘盖');
+  assert.equal(localizeTermForLang('nắp bịt bụi', 'en', proj), 'dust cap');
+  assert.equal(getEffectiveGlossary(proj).some((g) => g.vi === 'nắp chụp chống bụi'), true);
+  assert.equal(dedupePhraseOverlap('bắt vít vít M2.5', 'vi'), 'bắt vít M2.5');
+  assert.equal(dedupePhraseOverlap('fasten screw screw', 'en'), 'fasten screw');
+  assert.equal(dedupePhraseOverlap('贴标签条码标签', 'zh'), '贴条码标签');
+  assert.equal(deleteCustomGlossaryTerm(proj, 'nắp chụp chống bụi'), true);
+});
+
+// 19. Tier-1 Offline Matcher, 4 Safety Guards, Copilot 8-Column Parser & Inverted 3-Zone QA Gate
+test('Tier-1 auto-pass vs 4 Safety Guards, 8-column visual-pointer parser, and inverted QA Gate', () => {
+  const proj = createProject();
+
+  // Track routing
+  assert.equal(detectCopilotTrackFromContext('SMT2', 'SMT2', 'In kem hàn SPI'), 'SMT');
+  assert.equal(detectCopilotTrackFromContext('HI1', 'HI1', 'Cắm kiện PTH'), 'HI');
+  assert.equal(detectCopilotTrackFromContext('VI1', 'TU1', 'Bổ hàn và tra keo'), 'TU');
+  assert.equal(detectCopilotTrackFromContext('A2', 'ASSY130', 'Lắp ráp vỏ'), 'AS');
+  assert.equal(detectCopilotTrackFromContext('FT1', 'HP1', 'Đo Hi-Pot'), 'TEST');
+  assert.equal(detectCopilotTrackFromContext('PK1', 'PACK', 'Đóng thùng carton'), 'PK');
+
+  // Protected token extraction keeps ONLY P.X.Y, qty>=2, polarity, PASS/FAIL/MES — excludes BOM PN, specs & PCB coords!
+  const toks = extractProtectedTokens(
+    '1. Cắm 2 tụ hóa (PN: 97402-000881A01) vào EC1, EC2 lực 3.5±0.5 kgf·cm vạch trắng cực âm (-) (P.1.1).'
+  );
+  assert.ok(toks.includes('P.1.1') && toks.includes('2') && toks.includes('(-)'));
+  assert.ok(!toks.some((t) => t.includes('97402') || t === 'EC1' || t.includes('kgf')));
+
+  // Multi-PXY split preserves both sequential and grouped references
+  const splitSeq = splitRawByPxyClauses('Cắm dây cáp CN1 (P.1.1). Bắt 2 vít M2 tại ①② (P.1.2).');
+  assert.equal(splitSeq.length, 2);
+  assert.equal(splitSeq[0].pxy, 'P.1.1');
+  assert.equal(splitSeq[1].pxy, 'P.1.2');
+  const splitGrp = splitRawByPxyClauses('Đặt sản phẩm vào khay định hình (P.1.1, P.1.2).');
+  assert.equal(splitGrp.length, 1);
+  assert.equal(splitGrp[0].pxy, 'P.1.1, P.1.2');
+
+  // Safety Guard 1: NEGATION_GUARD blocks operational prohibition
+  const negRes = matchClauseLocally(
+    'Chú ý không dùng tô vít điện ở bước này, chỉ vặn gá bằng tay 2 vít định vị khung quạt.',
+    'AS',
+    proj
+  );
+  assert.equal(negRes.decision, 'NEED_COPILOT');
+  assert.ok(negRes.guards.includes('NEGATION_GUARD'));
+
+  // Safety Guard 2: NO_HIT_GUARD blocks unknown non-standard instruction
+  const noHit = matchClauseLocally('Ghi ngày sản xuất lên mặt trong của bìa mẫu kiểm tra riêng.', 'PK', proj);
+  assert.equal(noHit.decision, 'NEED_COPILOT');
+  assert.ok(noHit.guards.includes('NO_HIT_GUARD') || noHit.guards.includes('LOW_MARGIN_GUARD'));
+
+  // Clean standard sentence passes Tier 1 automatically with visual posRef
+  const cleanYellow = matchClauseLocally(
+    'Kiểm tra kem hàn qua máy SPI tại vùng đánh dấu vàng U1, U5 đảm bảo không lệch hay thiếu thiếc.',
+    'SMT',
+    proj
+  );
+  assert.equal(cleanYellow.decision, 'AUTO_PASS');
+  assert.equal(cleanYellow.labelId, 'SMT_PRINT_SPI');
+  assert.equal(cleanYellow.slots.posRef, 'YELLOW_MARK');
+
+  // Parse clean Copilot 8-column Markdown output
+  const mdPaste = [
+    '| BoxID | PXY | Label_ID | partName | posRef | qty | polarity | custom_vi |',
+    '|---|---|---|---|---|---|---|---|',
+    '| AS1_S10 | P.1.1 | ASM_CONNECT_CABLE | dây cáp | NONE | 1 | NONE | - |',
+    '| AS1_S10 | P.1.2 | ASM_FASTEN_SCREW | - | QTY_POS | 2 | NONE | - |',
+    '| AS2_S11 | - | CUSTOM | - | NONE | 2 | NONE | Vặn gá tay 2 vít định vị, không dùng tô vít điện |'
+  ].join('\n');
+  const parsed = parseCopilotTableOutput(mdPaste);
+  assert.equal(parsed.rows.length, 3);
+  assert.equal(parsed.byBoxId.get('AS1_S10').length, 2);
+  assert.equal(parsed.byBoxId.get('AS1_S10')[1].posRef, 'QTY_POS');
+
+  // Merge + Inverted QA Gate checks: QA_PASS (+ strippedSpecs note), FORBIDDEN_CONTENT_LEAK, PXY_OR_QTY_MISSING, VI_LEAK, TRAD_ZH
+  const fakeBoxes = [
+    {
+      boxId: 'HP1_S1',
+      sheetName: 'HP1',
+      stationCode: 'HP1',
+      track: 'TEST',
+      rawVi: 'Chạy đo an toàn điện Hi-Pot 1500VAC / 3s tại AC-IN xác nhận PASS.',
+      oldEn: '',
+      oldZh: '',
+      protectedTokens: ['PASS']
+    },
+    {
+      boxId: 'AS1_S2',
+      sheetName: 'AS1',
+      stationCode: 'AS1',
+      track: 'AS',
+      rawVi: 'Bắt 2 vít tại ①② lực 3.5±0.5 kgf·cm (P.1.2).',
+      oldEn: '',
+      oldZh: '',
+      protectedTokens: ['P.1.2', '2']
+    },
+    {
+      boxId: 'AS1_S3',
+      sheetName: 'AS1',
+      stationCode: 'AS1',
+      track: 'AS',
+      rawVi: 'Dán miếng chống trượt đặc biệt.',
+      oldEn: '',
+      oldZh: '',
+      protectedTokens: []
+    },
+    {
+      boxId: 'AS1_S4',
+      sheetName: 'AS1',
+      stationCode: 'AS1',
+      track: 'AS',
+      rawVi: 'Kiểm tra thiết bị ngoại lệ.',
+      oldEn: 'Inspect special part.',
+      oldZh: '檢查設備。',
+      protectedTokens: []
+    }
+  ];
+  const t1 = analyzeExtractedBoxesTier1(fakeBoxes, proj);
+  const copilotOverride = [
+    // Bad CUSTOM that leaked torque spec "3.5±0.5 kgf·cm" & PCB coord "①②" -> FORBIDDEN_CONTENT_LEAK (red)
+    { boxId: 'AS1_S2', pxy: 'P.1.2', labelId: 'CUSTOM', partName: '', posRef: 'NONE', qty: 2, polarity: 'NONE', customVi: 'Bắt 2 vít tại ①② lực 3.5±0.5 kgf·cm' },
+    // Untranslated Vietnamese noun -> VI_LEAK_IN_EN_ZH (yellow)
+    { boxId: 'AS1_S3', pxy: '', labelId: 'ASM_PASTE_LABEL', partName: 'miếng chống trượt đặc biệt', posRef: 'NONE', qty: 1, polarity: 'NONE', customVi: '' },
+    // CUSTOM with Traditional Chinese oldZh -> TRAD_ZH_LEAK + CUSTOM_REVIEW
+    { boxId: 'AS1_S4', pxy: '', labelId: 'CUSTOM', partName: '', posRef: 'NONE', qty: 1, polarity: 'NONE', customVi: 'Kiểm tra thiết bị ngoại lệ' }
+  ];
+  const audited = compileAndAuditMergedBoxes(fakeBoxes, t1, copilotOverride, proj);
+  const hpItem = audited.compiledMap.get('HP1_S1');
+  assert.equal(hpItem.qa.severity, 'pass');
+  assert.ok(!hpItem.compiled.byLang.vi.includes('1500VAC') && !hpItem.compiled.byLang.vi.includes('AC-IN'), 'Spec & coord must NOT appear in compiled TextBox');
+  assert.ok(hpItem.qa.strippedSpecs.some((s) => s.includes('1500VAC')), 'Stripped spec must be recorded as side-note for bottom Tool/Spec verification');
+  assert.ok(audited.compiledMap.get('AS1_S2').qa.qaFlags.includes('FORBIDDEN_CONTENT_LEAK'));
+  assert.equal(audited.compiledMap.get('AS1_S2').qa.severity, 'error');
+  assert.ok(audited.compiledMap.get('AS1_S3').qa.qaFlags.includes('VI_LEAK_IN_EN_ZH'));
+  assert.ok(audited.compiledMap.get('AS1_S4').qa.qaFlags.includes('TRAD_ZH_LEAK'));
+  assert.equal(normalizeTraditionalToSimplifiedZh('檢查設備'), '检查设备');
 });
 
 console.log(`\nALL ${passed} ISO B4 A1:S54 SUITES PASSED CLEANLY!`);

@@ -90,7 +90,10 @@ export function computeLineBalance(project, options = {}) {
     Number(options.lineEfficiency) > 0 && Number(options.lineEfficiency) <= 1
       ? Number(options.lineEfficiency)
       : 0.85;
-  const stations = (project?.stations || []).map((st) => computeStationMetrics(st, project));
+  // Exclude inline machine nodes (kind === 'MACHINE', HC=0) from Direct-OP Line Balance & LOB%
+  const stations = (project?.stations || [])
+    .filter((st) => st && st.kind !== 'MACHINE' && !st.machineAssetId)
+    .map((st) => computeStationMetrics(st, project));
 
   let bottleneckCtSec = 0;
   let bottleneckStationId = null;

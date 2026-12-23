@@ -55,7 +55,7 @@ import {
 } from '../core/schema.js';
 
 import { compileStepContent } from '../core/clauseCompiler.js';
-import { computeStepCtSec, computeStationMetrics } from '../core/lineBalance.js';
+import { computeStepCtSec, computeStationMetrics, computeLineBalance } from '../core/lineBalance.js';
 import { solveStationPages, MAX_CELLS_PER_PAGE } from '../core/layoutSolver.js';
 import {
   idbGet,
@@ -78,6 +78,24 @@ import { exportProjectToXlsx } from '../export/xlsxExporter.js';
 import { exportLineBalanceToXlsx } from '../export/lineBalanceExporter.js';
 import { parseXlsxTemplateBytes } from '../export/xlsxTemplateParser.js';
 import { LibraryWindowController, LIB_SYNC_CHANNEL } from './libraryWindow.js';
+import {
+  MACHINE_CATEGORIES,
+  MACHINE_LIB_CHANNEL,
+  loadMachineLibrary,
+  updateMachineAlias,
+  resetMachineAlias,
+  upsertCustomMachine,
+  deleteCustomMachine,
+  resolveMachineEntry,
+  isInlineMachineStation,
+  createMachineFlowNode
+} from '../core/machineLibrary.js';
+import {
+  MOI_BRIDGE_CHANNEL,
+  dispatchBridgeToLayout3D,
+  exportMoiLinkJsonFile,
+  applyLayoutFeedbackToMoiProject
+} from '../export/modelLayoutBridge.js';
 
 const THEME_STORAGE_KEY = 'moi_studio_theme';
 const EXCEL_TPL_STORAGE_KEY = 'moi_excel_template_v1';
@@ -157,7 +175,9 @@ const state = {
   lastModalOpener: null,
   imageCache: new Map(),
   dragBox: null,
-  excelTemplateSheets: {}
+  excelTemplateSheets: {},
+  machineLib: loadMachineLibrary(),
+  machinePickerQuery: ''
 };
 
 let libController = null;
@@ -539,8 +559,8 @@ function readFileAsImageMeta(file) {
 }
 
 function generateNextStationCode(baseCode = null) {
-  const stations = state.project?.stations || [];
-  const existing = new Set(stations.map((s) => String(s.stationCode || '').toUpperCase()));
+  const stations = (state.project?.stations || []).filter((s) => !isInlineMachineStation(s));
+  const existing = new Set((state.project?.stations || []).map((s) => String(s.stationCode || '').toUpperCase()));
   const ref = String(baseCode || stations[stations.length - 1]?.stationCode || 'A0').trim();
   const match = ref.match(/^([A-Za-z_-]+)(\d+)$/);
   if (match) {
@@ -1725,6 +1745,22 @@ function renderTopProcessFlow() {
         return `${connector}<input id="inlineFlowRenameInput" class="flow-inline-rename" type="text" value="${escapeHtml(st.stationCode)}" />`;
       }
 
+      if (isInlineMachineStation(st)) {
+        const libEntry = resolveMachineEntry(st.machineAssetId || st.stationCode, state.machineLib);
+        const displayCode = libEntry?.aliasCode || st.stationCode;
+        const displayTitle = libEntry?.displayName || st.stationTitle || displayCode;
+        return `
+          ${connector}
+          <button type="button" role="tab" aria-selected="${isAct}" draggable="true"
+                  class="flow-station-pill flow-machine-pill ${isAct ? 'active' : ''}"
+                  data-flow-st="${st.stationId}"
+                  title="${escapeHtml(`${displayCode} — ${displayTitle} (${st.machineAssetId || ''}) · HC = 0 · Kéo đổi vị trí`)}">
+            <span class="flow-mch-ico" aria-hidden="true">⚙</span>
+            <span>${escapeHtml(displayCode)}</span>
+          </button>
+        `;
+      }
+
       return `
         ${connector}
         <button type="button" role="tab" aria-selected="${isAct}" draggable="true"
@@ -1750,9 +1786,27 @@ function renderTopProcessFlow() {
       state.renamingStationId = null;
       if (target && nextCode && nextCode !== target.stationCode) {
         pushHistorySnapshot();
-        target.stationCode = nextCode;
-        target.family = detectStationFamily(nextCode);
-        target.stationTitle = buildDefaultStationTitle(nextCode, target.family);
+        if (isInlineMachineStation(target)) {
+          const matched = resolveMachineEntry(nextCode, state.machineLib);
+          if (matched) {
+            target.machineAssetId = matched.assetId;
+            target.defaultCode = matched.defaultCode;
+            target.stationCode = matched.aliasCode;
+            target.stationTitle = matched.displayName;
+            target.category = matched.category;
+            target.lengthMm = matched.lengthMm;
+            target.isVirtualJigLoad = Boolean(matched.isVirtualJigLoad);
+            target.isVirtualUnjig = Boolean(matched.isVirtualUnjig);
+            target.hasDefaultOp = Boolean(matched.hasDefaultOp);
+            showToast(`Đã đổi máy sang ${matched.aliasCode} (${matched.assetId})`);
+          } else {
+            showToast(`Không có máy mã "${nextCode}" trong Thư viện Máy Inline`);
+          }
+        } else {
+          target.stationCode = nextCode;
+          target.family = detectStationFamily(nextCode);
+          target.stationTitle = buildDefaultStationTitle(nextCode, target.family);
+        }
         scheduleSave();
       }
       renderAll();
@@ -2176,6 +2230,10 @@ function clearPillTimers() {
 function renderBottomPillBar() {
   const track = document.getElementById('bottomPillTrack');
   const station = getActiveStation();
+  if (isInlineMachineStation(station)) {
+    track.innerHTML = `<span style="padding: 0 10px; font-size: 10.5px; color: var(--text-muted);">Nút máy Inline (${escapeHtml(station.stationCode)}) · Không phát sinh trang MOI B4</span>`;
+    return;
+  }
   if (!station || station.steps.length === 0) {
     track.innerHTML = `<span style="padding: 0 10px; font-size: 10.5px; color: var(--text-muted);">Kéo ảnh vào trang MOI</span>`;
     return;
@@ -2431,30 +2489,39 @@ function renderRightTray() {
 
   if (state.rightTab === 'TOOLS') {
     if (station) {
-      const metrics = computeStationMetrics(station, state.project);
-      document.getElementById('footerStCode').textContent = station.stationCode;
+      const isMch = isInlineMachineStation(station);
+      const libEntry = isMch ? resolveMachineEntry(station.machineAssetId || station.stationCode, state.machineLib) : null;
+      const metrics = isMch ? { effectiveCtSec: Number(station.ctManualSec ?? libEntry?.defaultCtSec ?? 0) } : computeStationMetrics(station, state.project);
+      document.getElementById('footerStCode').textContent = libEntry?.aliasCode || station.stationCode;
 
       const curFamObj = STATION_FAMILIES[station.family] || STATION_FAMILIES.ASSEMBLY;
-      mountProDropdown(document.getElementById('stationFamilyProDropdown'), {
-        iconSvg: SVG_ICONS.station,
-        displayText: curFamObj.nameVi,
-        groups: [
-          {
-            items: Object.values(STATION_FAMILIES).map((f) => ({ value: f.id, label: f.nameVi }))
+      const famHost = document.getElementById('stationFamilyProDropdown');
+      if (isMch) {
+        famHost.innerHTML = `<div class="machine-lib-assetid" style="text-align:center; padding:5px 8px;">⚙ ${escapeHtml(station.machineAssetId || '')}</div>`;
+      } else {
+        mountProDropdown(famHost, {
+          iconSvg: SVG_ICONS.station,
+          displayText: curFamObj.nameVi,
+          groups: [
+            {
+              items: Object.values(STATION_FAMILIES).map((f) => ({ value: f.id, label: f.nameVi }))
+            }
+          ],
+          selectedValue: station.family,
+          onSelect: (newFam) => {
+            pushHistorySnapshot();
+            station.family = newFam;
+            station.stationTitle = buildDefaultStationTitle(station.stationCode, newFam);
+            scheduleSave();
+            renderAll();
           }
-        ],
-        selectedValue: station.family,
-        onSelect: (newFam) => {
-          pushHistorySnapshot();
-          station.family = newFam;
-          station.stationTitle = buildDefaultStationTitle(station.stationCode, newFam);
-          scheduleSave();
-          renderAll();
-        }
-      });
+        });
+      }
 
-      if (document.activeElement !== document.getElementById('editStHc')) {
-        document.getElementById('editStHc').value = station.hc || 1;
+      const hcEl = document.getElementById('editStHc');
+      hcEl.disabled = isMch;
+      if (document.activeElement !== hcEl) {
+        hcEl.value = isMch ? 0 : station.hc || 1;
       }
       if (document.activeElement !== document.getElementById('editStCtManual')) {
         document.getElementById('editStCtManual').value = station.ctManualSec ?? '';
@@ -2867,6 +2934,75 @@ function renderDraftingStage() {
     return;
   }
 
+  if (isInlineMachineStation(station)) {
+    const libEntry = resolveMachineEntry(station.machineAssetId || station.stationCode, state.machineLib);
+    const aliasCode = libEntry?.aliasCode || station.stationCode;
+    const assetId = station.machineAssetId || libEntry?.assetId || '';
+    const displayName = libEntry?.displayName || station.stationTitle || aliasCode;
+    const lenMm = Number(libEntry?.lengthMm ?? station.lengthMm) || 1200;
+    const ctSec = station.ctManualSec ?? libEntry?.defaultCtSec ?? 4.0;
+    const isUnjig = Boolean(libEntry?.isVirtualUnjig || station.isVirtualUnjig || assetId === 'VIRTUAL_UNJIG_STATION');
+    const isJigLoad = Boolean(libEntry?.isVirtualJigLoad || station.isVirtualJigLoad || assetId === 'VIRTUAL_JIGLOAD_STATION');
+    const noteText = isJigLoad
+      ? 'Điểm đầu vòng hồi khuôn (Jig Loader): Kéo thả thẻ này tới đúng vị trí muốn đặt bộ nâng/cấp Jig trên chuyền 3D (đầu chuyền hoặc giữa chuyền sau máy AOI). Hệ thống tự chừa khoảng cách an toàn, không bao giờ đè lên thiết bị đứng trước.'
+      : isUnjig
+        ? 'Điểm ranh giới tháo khuôn & hồi Jig: Khi đồng bộ sang 3D, hệ thống tự sinh 1 OP tháo khuôn tại trạm này, tách mạch sang băng tải sau và hồi Jig rỗng về đúng vị trí bộ JIGLOAD.'
+        : 'Thiết bị tự động nội tuyến (HC = 0): Giữ nguyên thứ tự trên thanh lưu trình, không tạo trang trống khi xuất Excel MOI B4 và không cộng vào tổng nhân lực OP trong báo cáo Line Balance.';
+
+    stageEl.innerHTML = `
+      <div class="machine-stage-card">
+        <div class="machine-stage-top">
+          <div>
+            <span class="machine-stage-badge">⚙ MÁY INLINE · ${escapeHtml(aliasCode)}</span>
+            <h2 style="margin:8px 0 2px; font-size:18px; font-weight:800;">${escapeHtml(displayName)}</h2>
+            <div style="font-size:11.5px; color:var(--text-muted);">Kéo thả thẻ máy trên thanh lưu trình để xếp vị trí đặt máy trên chuyền 3D</div>
+          </div>
+          <button type="button" class="glass-pill" id="btnStageOpenMachineLib">⚙ Thư viện Máy</button>
+        </div>
+
+        <div class="machine-stage-meta">
+          <div class="machine-meta-box">
+            <label>Mã 3D Gốc (Cố định)</label>
+            <code>${escapeHtml(assetId)}</code>
+          </div>
+          <div class="machine-meta-box">
+            <label>Chiều dài 3D / HC</label>
+            <strong>${lenMm} mm · ${isUnjig ? '1 OP tháo khuôn' : 'HC = 0'}</strong>
+          </div>
+          <div class="machine-meta-box">
+            <label>Cycle Time máy (giây)</label>
+            <input id="inpMachineStageCt" type="number" min="0" step="0.5" value="${Number(ctSec)}" />
+          </div>
+        </div>
+
+        <div class="machine-stage-note">${noteText}</div>
+
+        <div class="machine-stage-actions">
+          <button type="button" class="glass-pill" id="btnStageMoveMchLeft">◀ Dời trái</button>
+          <button type="button" class="glass-pill" id="btnStageMoveMchRight">Dời phải ▶</button>
+          <button type="button" class="glass-pill pill-accent" id="btnStageSync3D">⇄ Đồng bộ sang 3D</button>
+          <button type="button" class="glass-pill danger-txt" id="btnStageDeleteMch">Xóa máy</button>
+        </div>
+      </div>
+    `;
+
+    const ctInp = stageEl.querySelector('#inpMachineStageCt');
+    if (ctInp) {
+      ctInp.onchange = () => {
+        pushHistorySnapshot();
+        station.ctManualSec = Math.max(0, Number(ctInp.value) || 0);
+        scheduleSave();
+        renderRightTray();
+      };
+    }
+    stageEl.querySelector('#btnStageOpenMachineLib')?.addEventListener('click', () => openMachineLibraryDialog());
+    stageEl.querySelector('#btnStageMoveMchLeft')?.addEventListener('click', () => document.getElementById('btnMoveStLeft')?.click());
+    stageEl.querySelector('#btnStageMoveMchRight')?.addEventListener('click', () => document.getElementById('btnMoveStRight')?.click());
+    stageEl.querySelector('#btnStageSync3D')?.addEventListener('click', () => triggerSyncToLayout3D());
+    stageEl.querySelector('#btnStageDeleteMch')?.addEventListener('click', () => deleteStationById(station.stationId));
+    return;
+  }
+
   const pages = solveStationPages(station, state.project, MAX_CELLS_PER_PAGE);
   const scale = state.zoomPct / 100;
   const toolArmed = state.sheetTool !== 'SELECT';
@@ -3066,6 +3202,7 @@ function renderDraftingStage() {
 
   syncSheetScalerBoxes();
   fitLiveDomTextBoxes(stageEl);
+  syncLiveBalanceRateBadge();
 
   stageEl.querySelectorAll('.moi-hdr-left-cvs').forEach((cvs) => drawHeaderLeftBrandAndCompliance(cvs, state.project.meta));
   stageEl.querySelectorAll('.moi-hdr-right-cvs').forEach((cvs) => drawHeaderRightPpeIcons(cvs, state.project.meta));
@@ -3674,9 +3811,327 @@ function openLibraryDialog(openerEl = null, focusActionId = null) {
   }
 }
 
+function syncLiveBalanceRateBadge() {
+  const btn = document.getElementById('btnExportLineBalance');
+  const txtEl = document.getElementById('lbRateBadgeText');
+  if (!btn || !txtEl || !state.project) return;
+
+  const lb = computeLineBalance(state.project);
+  const hasVal = lb.bottleneckCtSec > 0 && lb.totalHc > 0;
+  txtEl.textContent = hasVal ? `${lb.lobPercent.toFixed(1)}%` : '--%';
+  btn.classList.toggle('lb-warn', hasVal && lb.lobPercent >= 70 && lb.lobPercent < 85);
+  btn.classList.toggle('lb-low', hasVal && lb.lobPercent < 70);
+  btn.dataset.tip = hasVal
+    ? `Line Balance: ${lb.lobPercent.toFixed(1)}% · UPH ${lb.lineUph} · UPPH ${lb.upph} · OP ${lb.totalHc} · BN: ${lb.bottleneckStationCode} — Bấm xuất Excel`
+    : 'Xuất Line Balance (.xlsx)';
+}
+
+function closeMachineQuickPicker() {
+  const pop = document.getElementById('machineQuickPicker');
+  if (pop) pop.hidden = true;
+}
+
+function syncProjectMachineAliases() {
+  if (!state.project || !Array.isArray(state.project.stations)) return;
+  for (const st of state.project.stations) {
+    if (!isInlineMachineStation(st)) continue;
+    const entry = resolveMachineEntry(st.machineAssetId || st.stationCode, state.machineLib);
+    if (entry) {
+      st.stationCode = entry.aliasCode;
+      st.defaultCode = entry.defaultCode;
+      st.stationTitle = entry.displayName;
+      st.lengthMm = entry.lengthMm;
+      st.isVirtualJigLoad = Boolean(entry.isVirtualJigLoad);
+      st.isVirtualUnjig = Boolean(entry.isVirtualUnjig);
+    }
+  }
+}
+
+function insertMachineIntoFlow(entry) {
+  if (!entry || !state.project) return;
+  pushHistorySnapshot();
+  const node = createMachineFlowNode(entry);
+  const activeIdx = state.project.stations.findIndex((s) => s.stationId === state.activeStationId);
+  if (activeIdx >= 0) {
+    state.project.stations.splice(activeIdx + 1, 0, node);
+  } else {
+    state.project.stations.push(node);
+  }
+  reindexProject(state.project);
+  state.activeStationId = node.stationId;
+  state.activeStepId = null;
+  state.activeSubId = null;
+  state.selectedAnnot = null;
+  state.selectionFocus = 'STATION';
+  closeMachineQuickPicker();
+  scheduleSave();
+  renderAll();
+  showToast(`Đã chèn máy ${node.stationCode} (${node.machineAssetId}) vào lưu trình`);
+}
+
+function renderMachineQuickPicker() {
+  const pop = document.getElementById('machineQuickPicker');
+  if (!pop) return;
+  const q = String(state.machinePickerQuery || '').trim().toLowerCase();
+  const list = state.machineLib || [];
+  const filtered = q
+    ? list.filter(
+        (m) =>
+          m.aliasCode.toLowerCase().includes(q) ||
+          m.defaultCode.toLowerCase().includes(q) ||
+          m.displayName.toLowerCase().includes(q) ||
+          m.assetId.toLowerCase().includes(q)
+      )
+    : list;
+
+  const groupedHtml = MACHINE_CATEGORIES.map((cat) => {
+    const items = filtered.filter((m) => m.category === cat.id);
+    if (items.length === 0) return '';
+    return `
+      <div>
+        <div class="machine-picker-cat">${escapeHtml(cat.label)}</div>
+        <div class="machine-picker-grid">
+          ${items
+            .map(
+              (m) => `
+                <button type="button" class="machine-pick-chip" data-pick-mch="${escapeHtml(m.assetId)}" title="${escapeHtml(`${m.displayName} (${m.assetId})`)}">
+                  <span class="machine-pick-code">
+                    <span>${escapeHtml(m.aliasCode)}</span>
+                    <span style="font-size:9.5px; opacity:0.75;">${Math.round(m.lengthMm / 100) / 10}m</span>
+                  </span>
+                  <span class="machine-pick-name">${escapeHtml(m.displayName)}</span>
+                </button>
+              `
+            )
+            .join('')}
+        </div>
+      </div>
+    `;
+  })
+    .filter(Boolean)
+    .join('');
+
+  pop.innerHTML = `
+    <div class="machine-picker-head">
+      <input id="machinePickerSearchInp" class="machine-picker-search" type="text" placeholder="Tìm mã máy (FLUX, WAVE, AOI, UNJIG...)" value="${escapeHtml(state.machinePickerQuery)}" />
+      <button type="button" class="glass-pill" id="btnPickerOpenLib" title="Mở Thư viện Máy Inline">⚙ Sửa mã</button>
+    </div>
+    <div class="machine-picker-list">
+      ${groupedHtml || `<div style="padding:14px; text-align:center; font-size:11px; color:var(--text-muted);">Không tìm thấy máy phù hợp</div>`}
+    </div>
+  `;
+
+  const searchInp = pop.querySelector('#machinePickerSearchInp');
+  if (searchInp) {
+    searchInp.oninput = (ev) => {
+      state.machinePickerQuery = ev.target.value;
+      renderMachineQuickPicker();
+      const refocused = pop.querySelector('#machinePickerSearchInp');
+      if (refocused) {
+        refocused.focus();
+        refocused.setSelectionRange(refocused.value.length, refocused.value.length);
+      }
+    };
+  }
+  pop.querySelector('#btnPickerOpenLib')?.addEventListener('click', () => {
+    closeMachineQuickPicker();
+    openMachineLibraryDialog();
+  });
+  pop.querySelectorAll('[data-pick-mch]').forEach((btn) => {
+    btn.onclick = () => {
+      const entry = state.machineLib.find((m) => m.assetId === btn.dataset.pickMch);
+      if (entry) insertMachineIntoFlow(entry);
+    };
+  });
+}
+
+function openMachineQuickPicker(anchorEl) {
+  const pop = document.getElementById('machineQuickPicker');
+  if (!pop) return;
+  if (!pop.hidden) {
+    pop.hidden = true;
+    return;
+  }
+  closeContextMenus();
+  state.machinePickerQuery = '';
+  renderMachineQuickPicker();
+  pop.hidden = false;
+  const rect = anchorEl?.getBoundingClientRect?.() || { left: 260, bottom: 48 };
+  const x = Math.max(10, Math.min(window.innerWidth - 352, rect.left - 80));
+  const y = Math.min(window.innerHeight - 450, rect.bottom + 8);
+  pop.style.left = `${x}px`;
+  pop.style.top = `${Math.max(48, y)}px`;
+  pop.querySelector('#machinePickerSearchInp')?.focus();
+}
+
+function renderMachineLibraryDialog(errMsg = '') {
+  const mount = document.getElementById('machineLibraryMount');
+  if (!mount) return;
+  const entries = state.machineLib || [];
+  const catOptions = MACHINE_CATEGORIES.map((c) => `<option value="${c.id}">${escapeHtml(c.label)}</option>`).join('');
+
+  mount.innerHTML = `
+    <div class="machine-lib-head">
+      <div>
+        <h3>Thư viện Máy Inline (Mã gọi ⇄ Model 3D)</h3>
+        <div class="machine-lib-sub">Đổi Mã gọi theo thói quen sử dụng — hệ thống luôn giữ cố định Mã 3D Gốc (assetId) để gọi đúng model.</div>
+      </div>
+      <button type="button" class="glass-pill" id="btnCloseMachineLib">Đóng</button>
+    </div>
+    ${errMsg ? `<div class="machine-lib-err">${escapeHtml(errMsg)}</div>` : ''}
+    <div class="machine-lib-body">
+      <table class="machine-lib-table">
+        <thead>
+          <tr>
+            <th style="width:108px;">Mã gọi</th>
+            <th>Tên hiển thị</th>
+            <th style="width:205px;">Mã 3D Gốc (Cố định)</th>
+            <th style="width:74px;">C.T (s)</th>
+            <th style="width:94px;">Thao tác</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${entries
+            .map(
+              (m) => `
+              <tr data-mlib-row="${escapeHtml(m.assetId)}">
+                <td><input class="machine-lib-inp alias-inp" data-mlib-alias="${escapeHtml(m.assetId)}" value="${escapeHtml(m.aliasCode)}" /></td>
+                <td><input class="machine-lib-inp" data-mlib-name="${escapeHtml(m.assetId)}" value="${escapeHtml(m.displayName)}" /></td>
+                <td><span class="machine-lib-assetid">${escapeHtml(m.assetId)}</span></td>
+                <td><input class="machine-lib-inp ct-inp" type="number" min="0" step="0.5" data-mlib-ct="${escapeHtml(m.assetId)}" value="${Number(m.defaultCtSec)}" /></td>
+                <td>
+                  ${
+                    m.builtIn
+                      ? `<button type="button" class="glass-pill" data-mlib-reset="${escapeHtml(m.assetId)}" title="Khôi phục mã gốc ${escapeHtml(m.defaultCode)}">Mặc định</button>`
+                      : `<button type="button" class="glass-pill danger-txt" data-mlib-del="${escapeHtml(m.assetId)}">Xóa</button>`
+                  }
+                </td>
+              </tr>
+            `
+            )
+            .join('')}
+        </tbody>
+      </table>
+    </div>
+    <div class="machine-lib-add-bar">
+      <input id="mlibNewAlias" class="machine-lib-inp alias-inp" placeholder="Mã gọi..." />
+      <input id="mlibNewName" class="machine-lib-inp" placeholder="Tên máy mới (VD: Lò sấy UV)..." />
+      <select id="mlibNewCat" class="machine-lib-inp">${catOptions}</select>
+      <input id="mlibNewLen" class="machine-lib-inp" type="number" min="400" step="100" value="1200" title="Chiều dài (mm)" />
+      <input id="mlibNewCt" class="machine-lib-inp ct-inp" type="number" min="0" step="0.5" value="5" title="C.T (s)" />
+      <button type="button" class="glass-pill pill-accent" id="btnAddCustomMachine">+ Thêm máy</button>
+    </div>
+  `;
+
+  mount.querySelector('#btnCloseMachineLib')?.addEventListener('click', () => {
+    document.getElementById('machineLibraryDialog')?.close();
+  });
+
+  const commitRow = (assetId) => {
+    const aliasEl = mount.querySelector(`[data-mlib-alias="${CSS.escape(assetId)}"]`);
+    const nameEl = mount.querySelector(`[data-mlib-name="${CSS.escape(assetId)}"]`);
+    const ctEl = mount.querySelector(`[data-mlib-ct="${CSS.escape(assetId)}"]`);
+    const res = updateMachineAlias(
+      assetId,
+      aliasEl?.value || '',
+      { displayName: nameEl?.value, defaultCtSec: ctEl?.value },
+      state.machineLib
+    );
+    if (!res.ok) {
+      renderMachineLibraryDialog(res.error);
+      return;
+    }
+    state.machineLib = res.entries;
+    syncProjectMachineAliases();
+    scheduleSave();
+    renderAll();
+    renderMachineLibraryDialog('');
+    showToast(`Đã cập nhật mã máy: ${res.entry.aliasCode} → ${res.entry.assetId}`);
+  };
+
+  mount.querySelectorAll('[data-mlib-alias], [data-mlib-name], [data-mlib-ct]').forEach((inp) => {
+    const assetId = inp.dataset.mlibAlias || inp.dataset.mlibName || inp.dataset.mlibCt;
+    inp.onchange = () => commitRow(assetId);
+  });
+
+  mount.querySelectorAll('[data-mlib-reset]').forEach((btn) => {
+    btn.onclick = () => {
+      const res = resetMachineAlias(btn.dataset.mlibReset, state.machineLib);
+      if (res.ok) {
+        state.machineLib = res.entries;
+        syncProjectMachineAliases();
+        scheduleSave();
+        renderAll();
+        renderMachineLibraryDialog('');
+        showToast(`Đã khôi phục mặc định: ${res.entry.defaultCode}`);
+      }
+    };
+  });
+
+  mount.querySelectorAll('[data-mlib-del]').forEach((btn) => {
+    btn.onclick = () => {
+      const res = deleteCustomMachine(btn.dataset.mlibDel, state.machineLib);
+      if (res.ok) {
+        state.machineLib = res.entries;
+        renderMachineLibraryDialog('');
+        showToast('Đã xóa máy tùy chỉnh khỏi thư viện');
+      }
+    };
+  });
+
+  mount.querySelector('#btnAddCustomMachine')?.addEventListener('click', () => {
+    const aliasCode = mount.querySelector('#mlibNewAlias')?.value || '';
+    const displayName = mount.querySelector('#mlibNewName')?.value || '';
+    const category = mount.querySelector('#mlibNewCat')?.value || 'CUSTOM';
+    const lengthMm = Number(mount.querySelector('#mlibNewLen')?.value) || 1200;
+    const defaultCtSec = Number(mount.querySelector('#mlibNewCt')?.value) || 4;
+    const res = upsertCustomMachine(
+      { aliasCode, displayName, category, lengthMm, defaultCtSec },
+      state.machineLib
+    );
+    if (!res.ok) {
+      renderMachineLibraryDialog(res.error);
+      return;
+    }
+    state.machineLib = res.entries;
+    renderMachineLibraryDialog('');
+    showToast(`Đã thêm máy mới: ${res.entry.aliasCode}`);
+  });
+}
+
+function openMachineLibraryDialog() {
+  const dlg = document.getElementById('machineLibraryDialog');
+  if (!dlg) return;
+  state.machineLib = loadMachineLibrary();
+  renderMachineLibraryDialog('');
+  if (!dlg.open) dlg.showModal();
+}
+
+function triggerSyncToLayout3D() {
+  const { payload } = dispatchBridgeToLayout3D(state.project, state.machineLib);
+  const opCount = payload.lineMeta.opStationCount;
+  const mchCount = payload.lineMeta.machineNodeCount;
+  showToast(`⇄ Đã gửi dữ liệu đồng bộ 3D (${opCount} công đoạn OP · ${mchCount} máy Inline · UPH ${payload.lineMeta.targetUph})`);
+}
+
+function handleIncomingLayoutFeedback(feedbackPayload) {
+  if (!feedbackPayload || !Array.isArray(feedbackPayload.stations) || feedbackPayload.stations.length === 0) return;
+  const lineName = feedbackPayload.lineCode || state.project?.meta?.modelName || 'Line';
+  const ok = window.confirm(
+    `Nhận dữ liệu mô phỏng thực tế từ FactoryCAD 3D (${lineName} · ${feedbackPayload.stations.length} trạm).\nCập nhật HC và C.T. về bảng MOI hiện tại?`
+  );
+  if (!ok) return;
+  pushHistorySnapshot();
+  const res = applyLayoutFeedbackToMoiProject(state.project, feedbackPayload);
+  scheduleSave();
+  renderAll();
+  showToast(`✓ Đã cập nhật ${res.updatedCount} công đoạn từ mô phỏng 3D`);
+}
+
 function renderAll() {
   ensureValidSelection();
   syncUndoRedoButtons();
+  syncLiveBalanceRateBadge();
   renderTopProcessFlow();
   renderLeftAssetPool();
   renderBottomPillBar();
@@ -3711,6 +4166,9 @@ function wireGlobalEvents() {
   document.addEventListener('click', (e) => {
     if (!e.target.closest('#proDropdownPortal') && !e.target.closest('.pro-dd-trigger')) {
       closeProDropdown();
+    }
+    if (!e.target.closest('#machineQuickPicker') && !e.target.closest('#btnQuickAddMachine')) {
+      closeMachineQuickPicker();
     }
     if (
       !settingsPop.hidden &&
@@ -3890,6 +4348,70 @@ function wireGlobalEvents() {
     renderAll();
     setTimeout(() => flowTrack.scrollTo({ left: flowTrack.scrollWidth, behavior: 'smooth' }), 30);
   };
+
+  // Inline Machine Quick Picker, Editable Machine Library & 3D Bridge Actions
+  document.getElementById('btnQuickAddMachine')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openMachineQuickPicker(e.currentTarget);
+  });
+  document.getElementById('btnOpenMachineLibrary')?.addEventListener('click', () => {
+    closeMachineQuickPicker();
+    openMachineLibraryDialog();
+  });
+  document.getElementById('btnSyncToLayout3D')?.addEventListener('click', () => {
+    triggerSyncToLayout3D();
+  });
+  document.getElementById('btnExportMoiLink')?.addEventListener('click', () => {
+    settingsPop.hidden = true;
+    const payload = exportMoiLinkJsonFile(state.project, state.machineLib);
+    showToast(`Đã xuất file .moilink.json (${payload.stations.length} nút)`);
+  });
+
+  const returnBtn = document.getElementById('btnReturnToLayout3D');
+  if (returnBtn) {
+    const isEmbedded = typeof window !== 'undefined' && window.parent && window.parent !== window;
+    returnBtn.hidden = !isEmbedded;
+    returnBtn.onclick = () => {
+      try {
+        window.parent.postMessage({ type: 'MOI_RETURN_TO_3D' }, '*');
+      } catch {
+        // Ignore if standalone
+      }
+    };
+  }
+
+  window.addEventListener('message', (ev) => {
+    const msg = ev?.data;
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.type === 'LAYOUT_TO_MOI' && msg.payload) {
+      handleIncomingLayoutFeedback(msg.payload);
+    } else if (msg.type === 'MACHINE_LIB_SYNC' && Array.isArray(msg.entries)) {
+      state.machineLib = loadMachineLibrary();
+      syncProjectMachineAliases();
+      renderAll();
+    } else if (msg.type === 'FACTORY_THEME_SYNC' && (msg.theme === 'day' || msg.theme === 'night')) {
+      applyTheme(msg.theme);
+    }
+  });
+
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const mLibCh = new BroadcastChannel(MACHINE_LIB_CHANNEL);
+      mLibCh.onmessage = () => {
+        state.machineLib = loadMachineLibrary();
+        syncProjectMachineAliases();
+        renderAll();
+      };
+      const bridgeCh = new BroadcastChannel(MOI_BRIDGE_CHANNEL);
+      bridgeCh.onmessage = (ev) => {
+        if (ev?.data?.type === 'LAYOUT_TO_MOI' && ev.data.payload) {
+          handleIncomingLayoutFeedback(ev.data.payload);
+        }
+      };
+    }
+  } catch {
+    // Ignore when unavailable
+  }
 
   // Top-Right Utilities (Global Undo/Redo, Library, Theme, Settings)
   document.getElementById('btnGlobalUndo').onclick = () => performGlobalUndo();

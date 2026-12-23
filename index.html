@@ -27,8 +27,17 @@
 
         <div id="processFlowTrack" class="process-flow-track" role="tablist"></div>
 
-        <button id="btnQuickAddStation" class="flow-add-btn" type="button" title="Thêm công đoạn (Nháy đúp đổi mã · Chuột phải / Ctrl+C,V sao chép)">
+        <button id="btnQuickAddStation" class="flow-add-btn" type="button" title="Thêm công đoạn OP (Nháy đúp đổi mã · Chuột phải / Ctrl+C,V sao chép)">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+
+        <button id="btnQuickAddMachine" class="flow-add-mch-btn" type="button" title="Chèn máy Inline vào lưu trình (HC = 0 · Không tạo trang MOI B4)">
+          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09A1.65 1.65 0 0 0 10 3.09V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>+ Máy</span>
+        </button>
+
+        <button id="btnOpenMachineLibrary" class="flow-nav-btn" type="button" title="Thư viện Máy Inline (Đổi mã gọi ⇄ Liên kết Model 3D)">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 17.5h7M17.5 14v7"/></svg>
         </button>
 
         <button id="btnScrollFlowRight" class="flow-nav-btn" type="button" title="Cuộn phải">
@@ -85,14 +94,14 @@
           </svg>
         </button>
 
-        <button id="btnExportLineBalance" class="util-lb-btn" type="button" data-tip="Xuất Line Balance (.xlsx · 2 Sheet + Công thức + Biểu đồ)">
+        <button id="btnExportLineBalance" class="util-lb-btn" type="button" data-tip="Xuất Line Balance (.xlsx)">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
             <line x1="18" y1="20" x2="18" y2="10"></line>
             <line x1="12" y1="20" x2="12" y2="4"></line>
             <line x1="6" y1="20" x2="6" y2="14"></line>
             <line x1="3" y1="20" x2="21" y2="20"></line>
           </svg>
-          <span>LB</span>
+          <span id="lbRateBadgeText">--%</span>
         </button>
 
         <button id="btnExportXlsx" class="util-export-btn" type="button" data-tip="Xuất Excel B4 (A1:S55)">
@@ -102,6 +111,23 @@
             <line x1="12" y1="15" x2="12" y2="3"></line>
           </svg>
           <span>.XLSX</span>
+        </button>
+
+        <button id="btnSyncToLayout3D" class="util-sync3d-btn" type="button" data-tip="Đồng bộ dây chuyền sang Layout 3D">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="17 1 21 5 17 9"></polyline>
+            <path d="M3 11V9a4 4 0 0 1 4-4h14"></path>
+            <polyline points="7 23 3 19 7 15"></polyline>
+            <path d="M21 13v2a4 4 0 0 1-4 4H3"></path>
+          </svg>
+          <span>3D</span>
+        </button>
+
+        <button id="btnReturnToLayout3D" class="util-return3d-btn" type="button" data-tip="Quay về không gian 3D Layout" hidden>
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="15 18 9 12 15 6"></polyline>
+          </svg>
+          <span>3D</span>
         </button>
       </div>
 
@@ -200,6 +226,7 @@
             <button id="btnBlankProject" class="glass-pill" type="button" title="Tạo dự án trắng">Mới</button>
             <button id="btnExportJson" class="glass-pill" type="button" title="Lưu dự án .json">Lưu</button>
             <button id="btnImportJson" class="glass-pill" type="button" title="Mở dự án .json">Mở</button>
+            <button id="btnExportMoiLink" class="glass-pill" type="button" title="Xuất file đồng bộ nhẹ .moilink.json sang 3D">3D Link</button>
             <button id="btnPrintPdf" class="glass-pill" type="button" title="In / Xuất PDF khổ B4">PDF</button>
           </div>
         </div>
@@ -526,6 +553,14 @@
   <!-- Dedicated Standalone Trilingual Library Window -->
   <dialog id="libraryDialog" class="lib-window">
     <div id="libraryWindowMount" style="width:100%; height:100%;"></div>
+  </dialog>
+
+  <!-- Inline Machine Quick Picker Popover -->
+  <div id="machineQuickPicker" class="machine-picker-popover glass-surface" hidden></div>
+
+  <!-- Inline Machine Library Dialog (Editable aliasCode + Immutable 3D assetId) -->
+  <dialog id="machineLibraryDialog" class="machine-lib-dialog glass-surface">
+    <div id="machineLibraryMount" class="machine-lib-shell"></div>
   </dialog>
 
   <script type="module" src="js/ui/app.js"></script>

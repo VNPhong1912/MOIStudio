@@ -15,92 +15,152 @@ import {
   findActionLabelById,
   isEmptyActionLabel
 } from './labelRegistry.js';
+import {
+  MASTER_SHOP_FLOOR_GLOSSARY,
+  POS_REF_OPTIONS
+} from './copilotKnowledgeData.js';
 
 const CIRCLED_NUMS = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩', '⑪', '⑫'];
 
 /**
- * Built-in electronics shop-floor glossary (sorted longest-first) so Vietnamese material/tool names
- * entered once by IE engineers translate cleanly into ZH & EN without leaking mixed languages!
+ * Merge built-in ~130-term `MASTER_SHOP_FLOOR_GLOSSARY` with project-level `customGlossary` overrides.
+ * Custom entries override built-in entries having the same normalized Vietnamese key.
  */
-const SHOP_FLOOR_TERM_DICT = [
-  { vi: 'tô vít điện', zh: '电动起子', en: 'electric driver' },
-  { vi: 'súng quét mã vạch', zh: '扫码枪', en: 'barcode scanner' },
-  { vi: 'súng quét mã', zh: '扫码枪', en: 'barcode scanner' },
-  { vi: 'súng bắn keo', zh: '点胶枪', en: 'glue dispenser' },
-  { vi: 'mỏ hàn nhiệt', zh: '恒温烙铁', en: 'soldering iron' },
-  { vi: 'khuôn hàn sóng', zh: '过炉治具', en: 'wave carrier' },
-  { vi: 'jig lắp ráp', zh: '组装治具', en: 'assembly jig' },
-  { vi: 'jig đo kiểm', zh: '测试治具', en: 'test fixture' },
-  { vi: 'pad tản nhiệt', zh: '导热垫', en: 'thermal pad' },
-  { vi: 'kem tản nhiệt', zh: '散热膏', en: 'thermal paste' },
-  { vi: 'miếng tản nhiệt', zh: '导热垫', en: 'thermal pad' },
-  { vi: 'thanh đồng', zh: '铜排', en: 'busbar' },
-  { vi: 'tản nhiệt', zh: '散热片', en: 'heatsink' },
-  { vi: 'biến áp xung', zh: '脉冲变压器', en: 'pulse transformer' },
-  { vi: 'biến áp', zh: '变压器', en: 'transformer' },
-  { vi: 'cuộn lọc', zh: '滤波电感', en: 'choke coil' },
-  { vi: 'cuộn cảm', zh: '电感', en: 'inductor' },
-  { vi: 'tụ hóa', zh: '电解电容', en: 'electrolytic capacitor' },
-  { vi: 'tụ điện', zh: '电容', en: 'capacitor' },
-  { vi: 'cầu chỉnh lưu', zh: '整流桥', en: 'bridge rectifier' },
-  { vi: 'điện trở', zh: '电阻', en: 'resistor' },
-  { vi: 'cầu chì', zh: '保险丝', en: 'fuse' },
-  { vi: 'nắp chắn rf', zh: '屏蔽罩', en: 'RF shield cover' },
-  { vi: 'lồng chắn sóng', zh: '屏蔽罩', en: 'RF shield' },
-  { vi: 'cáp fpc', zh: 'FPC排线', en: 'FPC ribbon cable' },
-  { vi: 'dây nguồn', zh: '电源线', en: 'power cord' },
-  { vi: 'cáp nguồn', zh: '电源线', en: 'power cable' },
-  { vi: 'dây cáp', zh: '排线', en: 'cable' },
-  { vi: 'giắc cắm', zh: '插座', en: 'connector' },
-  { vi: 'anten', zh: '天线', en: 'antenna' },
-  { vi: 'ống kính', zh: '镜头模组', en: 'lens module' },
-  { vi: 'thấu kính', zh: '透镜', en: 'optical lens' },
-  { vi: 'gioăng cao su', zh: '硅胶防水圈', en: 'silicone gasket' },
-  { vi: 'gioăng chống nước', zh: '防水胶圈', en: 'waterproof O-ring' },
-  { vi: 'tấm mylar', zh: '绝缘麦拉片', en: 'insulator Mylar' },
-  { vi: 'băng keo nhiệt', zh: '高温胶带', en: 'high-temp tape' },
-  { vi: 'keo rtv', zh: 'RTV硅胶', en: 'RTV adhesive' },
-  { vi: 'quạt tản nhiệt', zh: '散热风扇', en: 'cooling fan' },
-  { vi: 'quạt', zh: '风扇', en: 'fan' },
-  { vi: 'loa', zh: '喇叭', en: 'speaker' },
-  { vi: 'con lăn', zh: '滚轮', en: 'scroll wheel' },
-  { vi: 'nút bấm', zh: '按键', en: 'button' },
-  { vi: 'phím bấm', zh: '键帽', en: 'keycap' },
-  { vi: 'đệm chân', zh: '脚垫', en: 'footpad' },
-  { vi: 'vỏ dưới', zh: '下盖', en: 'bottom cover' },
-  { vi: 'vỏ trên', zh: '上盖', en: 'top cover' },
-  { vi: 'nắp dưới', zh: '下盖', en: 'bottom cover' },
-  { vi: 'nắp trên', zh: '上盖', en: 'top cover' },
-  { vi: 'cụm pcba', zh: 'PCBA组件', en: 'PCBA module' },
-  { vi: 'bản mạch', zh: 'PCBA', en: 'PCBA' },
-  { vi: 'tem mã vạch', zh: '条码标签', en: 'barcode label' },
-  { vi: 'tem thông số', zh: '铭牌标签', en: 'rating label' },
-  { vi: 'túi esd', zh: '防静电袋', en: 'ESD bag' },
-  { vi: 'hộp màu', zh: '彩盒', en: 'gift box' },
-  { vi: 'thùng carton', zh: '外箱', en: 'outer carton' },
-  { vi: 'sách hdsd', zh: '说明书', en: 'user manual' },
-  { vi: 'vít', zh: '螺丝', en: 'screw' }
-];
+export function getEffectiveGlossary(libOrProject = null) {
+  const customList = Array.isArray(libOrProject?.customGlossary) ? libOrProject.customGlossary : [];
+  const byKey = new Map();
 
-export function localizeTermForLang(rawTerm = '', lang = 'vi') {
+  for (const item of MASTER_SHOP_FLOOR_GLOSSARY) {
+    const key = String(item.vi || '').trim().toLowerCase();
+    if (!key) continue;
+    byKey.set(key, {
+      track: item.track || 'AS',
+      vi: String(item.vi).trim(),
+      zh: String(item.zh || '').trim(),
+      en: String(item.en || '').trim(),
+      aliases: Array.isArray(item.aliases) ? [...item.aliases] : [],
+      isCustom: false
+    });
+  }
+
+  for (const c of customList) {
+    const key = String(c?.vi || '').trim().toLowerCase();
+    if (!key) continue;
+    const prev = byKey.get(key);
+    const aliases = Array.isArray(c.aliases)
+      ? c.aliases.map((a) => String(a || '').trim()).filter(Boolean)
+      : typeof c.aliases === 'string'
+      ? c.aliases.split(/[,;|]+/).map((a) => a.trim()).filter(Boolean)
+      : prev?.aliases || [];
+    byKey.set(key, {
+      track: c.track || prev?.track || 'AS',
+      vi: String(c.vi).trim(),
+      zh: String(c.zh || prev?.zh || '').trim(),
+      en: String(c.en || prev?.en || '').trim(),
+      aliases,
+      isCustom: true
+    });
+  }
+
+  return Array.from(byKey.values());
+}
+
+/**
+ * Flatten effective glossary entries (canonical `vi` + all `aliases`) sorted longest-first
+ * so multi-word shop-floor terms match before single-word sub-terms.
+ */
+function buildSortedGlossaryMatchers(libOrProject = null) {
+  const entries = getEffectiveGlossary(libOrProject);
+  const pairs = [];
+  for (const e of entries) {
+    if (e.vi) {
+      pairs.push({ pattern: e.vi, zh: e.zh, en: e.en, len: e.vi.length });
+    }
+    for (const al of e.aliases || []) {
+      const cleanAl = String(al || '').trim();
+      if (cleanAl) {
+        pairs.push({ pattern: cleanAl, zh: e.zh, en: e.en, len: cleanAl.length });
+      }
+    }
+  }
+  pairs.sort((a, b) => b.len - a.len);
+  return pairs;
+}
+
+export function localizeTermForLang(rawTerm = '', lang = 'vi', libOrProject = null) {
   const clean = String(rawTerm || '').trim();
   if (!clean) return '';
   // Strip bilingual parenthetical hints like "Vỏ dưới (Bottom Housing)" -> clean target language
   let text = clean.replace(/\s*\([^)]*[A-Za-z]{3,}[^)]*\)\s*/g, (m) => (lang === 'en' ? m : ' ')).trim();
   if (lang === 'vi') return text;
 
+  const matchers = buildSortedGlossaryMatchers(libOrProject);
   let out = text;
-  for (const entry of SHOP_FLOOR_TERM_DICT) {
-    const escaped = entry.vi.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  for (const entry of matchers) {
+    const target = entry[lang];
+    if (!target) continue;
+    const escaped = entry.pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const re = new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}])`, 'giu');
     if (re.test(out)) {
-      out = out.replace(re, entry[lang]);
+      out = out.replace(re, target);
     }
   }
   if (lang === 'en') {
     out = out.replace(/\(\s*([^)]+)\s*\)/g, '$1');
   }
   return out.replace(/\s{2,}/g, ' ').trim();
+}
+
+/**
+ * Collapse duplicated adjacent nouns/verbs generated when a template noun meets a user-provided `partName`
+ * (e.g. "bắt vít vít M2.5", "dán tem tem mã vạch", "fasten screw screw", "贴标签条码标签").
+ */
+export function dedupePhraseOverlap(str = '', lang = 'vi') {
+  let out = String(str || '');
+  if (!out) return '';
+
+  if (lang === 'zh') {
+    out = out
+      .replace(/螺丝([^，。；]{0,16}?)螺丝/g, '$1螺丝')
+      .replace(/标签([^，。；]{0,12}?)标签/g, '$1标签')
+      .replace(/排线([^，。；]{0,12}?)排线/g, '$1排线')
+      .replace(/胶带([^，。；]{0,12}?)胶带/g, '$1胶带')
+      .replace(/薄膜([^，。；]{0,12}?)薄膜/g, '$1薄膜')
+      .replace(/保护膜([^，。；]{0,12}?)保护膜/g, '$1保护膜')
+      .replace(/纸箱([^，。；]{0,12}?)纸箱/g, '$1纸箱')
+      .replace(/外箱([^，。；]{0,12}?)外箱/g, '$1外箱')
+      .replace(/元件\s*([^\u0000-\u007F]{2,})/g, '$1')
+      .replace(/物料\s*(下盖|上盖|外壳|镜头模组|面壳|底壳|风扇|喇叭)/g, '$1')
+      .replace(/半成品\s*(PCBA组件|PCBA)/g, '$1')
+      .replace(/插入PCB\s+([A-Z0-9])/g, '插入 $1')
+      .replace(/([\u4E00-\u9FFF]{2,4})\1/g, '$1');
+    return out;
+  }
+
+  if (lang === 'vi') {
+    out = out
+      .replace(/\b(vít|cụm|tem|cáp|dây|vỏ|nắp|khay|túi|hộp|thùng|khuôn|bản|màng|keo)\s+\1\b/giu, '$1')
+      .replace(/\b(dán|bắt|cắm|lắp|đặt|kiểm|quét|bóc|đóng|gấp|cân)\s+\1\b/giu, '$1')
+      .replace(/\bdây\s+dây\s+cáp\b/giu, 'dây cáp')
+      .replace(/\bcáp\s+dây\s+cáp\b/giu, 'dây cáp')
+      .replace(/\btem\s+tem\s+/giu, 'tem ')
+      .replace(/\bvật tư\s+(vỏ|nắp|ống kính|thấu kính|bản mạch|cụm|tụ|biến áp|quạt|loa|phím|con lăn)/giu, '$1')
+      .replace(/\blinh kiện\s+(tụ|biến áp|cuộn|điện trở|cầu|ic|mosfet|diode)/giu, (_m, p1) => p1.toLowerCase());
+    return out;
+  }
+
+  // English
+  out = out
+    .replace(/\b(screw|screws|label|labels|cable|tape|film|box|carton|bag|jig|fixture|cover|housing|part|module)\s+\1\b/gi, '$1')
+    .replace(/\b(install|insert|attach|fasten|apply|connect|scan|peel|fold|weigh|pack)\s+\1\b/gi, '$1')
+    .replace(/\blabel\s+([a-z0-9-]+\s+)?label\b/gi, (_m, mid) => `${mid || ''}label`.trim())
+    .replace(/\bcable\s+([a-z0-9-]+\s+)?cable\b/gi, (_m, mid) => `${mid || ''}cable`.trim())
+    .replace(/\btape\s+([a-z0-9-]+\s+)?tape\b/gi, (_m, mid) => `${mid || ''}tape`.trim())
+    .replace(/\bfilm\s+([a-z0-9-]+\s+)?film\b/gi, (_m, mid) => `${mid || ''}film`.trim())
+    .replace(/\bbox\s+([a-z0-9-]+\s+)?box\b/gi, (_m, mid) => `${mid || ''}box`.trim())
+    .replace(/\bcarton\s+([a-z0-9-]+\s+)?carton\b/gi, (_m, mid) => `${mid || ''}carton`.trim())
+    .replace(/\b(component|polarized part|part)\s+(electrolytic capacitor|capacitor|pulse transformer|transformer|choke coil|inductor|resistor|fuse|busbar|heatsink)/gi, '$2');
+  return out;
 }
 
 export function toCircledNumber(n) {
@@ -175,6 +235,7 @@ function normalizeEnglishNumberAgreement(str) {
     .replace(/\b([2-9]|\d{2,})\s+screw\b/gi, '$1 screws')
     .replace(/\b([2-9]|\d{2,})\s+clamp\b/gi, '$1 clamps')
     .replace(/\b([2-9]|\d{2,})\s+accessory\b/gi, '$1 accessories')
+    .replace(/\bFasten\s+screw\s+at\s+([2-9]|\d{2,})\s+positions\b/g, 'Fasten screws at $1 positions')
     .replace(/\b(Fasten|Lock)\s+(screws|clamps)\b/g, (_m, v, n) => {
       return `${v} ${n === 'screws' ? 'screw' : 'clamp'}`;
     });
@@ -214,34 +275,23 @@ export function interpolateConditionalTemplate(template = '', vars = {}, lang = 
   processed = processed.replace(/^\s*\d+\s*[.)、]\s*/, '');
 
   // 5. Clean whitespace, adjacent duplicate nouns (e.g. "vít Vít M2.5" / "螺丝M2.5螺丝") & punctuation
+  processed = dedupePhraseOverlap(processed, lang);
   if (lang === 'zh') {
     processed = processed
-      .replace(/螺丝([^，。；]{0,16}?)螺丝/g, '$1螺丝')
-      .replace(/元件\s*([^\u0000-\u007F]{2,})/g, '$1')
-      .replace(/物料\s*(下盖|上盖|外壳|镜头模组)/g, '$1')
-      .replace(/半成品\s*(PCBA组件|PCBA)/g, '$1')
-      .replace(/插入PCB\s+([A-Z0-9])/g, '插入 $1')
       .replace(/\s{2,}/g, ' ')
       .replace(/\s+([，。；：、）】])/g, '$1')
       .replace(/([（【])\s+/g, '$1')
       .replace(/([\u4E00-\u9FFF])\s+([\u4E00-\u9FFF])/g, '$1$2')
       .trim();
   } else {
-    if (lang === 'vi') {
-      processed = processed
-        .replace(/\bvít\s+vít\b/gi, 'vít')
-        .replace(/\bcụm\s+cụm\b/gi, 'cụm')
-        .replace(/\bvật tư\s+(vỏ|nắp|ống kính|thấu kính|bản mạch|cụm)/gi, '$1')
-        .replace(/\blinh kiện\s+(tụ|biến áp|cuộn|điện trở|cầu)/gi, (m, p1) => p1.toLowerCase());
-    }
     processed = processed
       .replace(/\s{2,}/g, ' ')
       .replace(/\s+([,.;:)\]])/g, '$1')
       .replace(/([(\[])\s+/g, '$1')
       .trim();
     if (lang === 'en') {
-      processed = processed.replace(/\b(component|polarized part|part)\s+(electrolytic capacitor|capacitor|pulse transformer|transformer|choke coil|inductor|resistor|fuse|busbar|heatsink)/gi, '$2');
       processed = normalizeEnglishNumberAgreement(processed);
+      processed = dedupePhraseOverlap(processed, 'en');
     }
   }
 
@@ -253,6 +303,45 @@ function upperFirstSentence(str = '', lang = 'vi') {
   return str.charAt(0).toUpperCase() + str.slice(1);
 }
 
+/**
+ * Resolve clean trilingual visual position pointer (`posText`) from explicit `sub.params.posRef`
+ * or drawn photo annotations (`SEQ_PIN` / `REGION_BOX`) — NEVER printing raw PCB codes (`EC1`, `CN1`, `U5`, `①②`).
+ */
+export function resolveVisualPosText(sub, eff, lang = 'vi') {
+  const rawPosRef = String(sub?.params?.posRef || '').trim().toUpperCase();
+  const qtyNum = Number(eff?.qtyNumeric) || 1;
+
+  if (rawPosRef && rawPosRef !== 'NONE' && POS_REF_OPTIONS[rawPosRef]) {
+    if (rawPosRef === 'QTY_POS') {
+      if (qtyNum >= 2) {
+        return POS_REF_OPTIONS.QTY_POS.text[lang].replace('{qty}', String(qtyNum));
+      }
+      return POS_REF_OPTIONS.MARKED.text[lang];
+    }
+    return POS_REF_OPTIONS[rawPosRef].text[lang] || '';
+  }
+
+  // Automatic visual pointer when IE draws annotations directly on MOIStudio canvas (zero raw codes in prose)
+  const anns = Array.isArray(sub?.annotations) ? sub.annotations : [];
+  const hasSeqPins = anns.some((a) => a.type === 'SEQ_PIN');
+  const hasBoxes = anns.some((a) => a.type === 'REGION_BOX');
+
+  if (hasSeqPins) {
+    if (qtyNum >= 2) {
+      return POS_REF_OPTIONS.QTY_POS.text[lang].replace('{qty}', String(qtyNum));
+    }
+    return POS_REF_OPTIONS.SEQ_NUM.text[lang];
+  }
+  if (hasBoxes || (eff?.locationsList?.length || 0) > 0) {
+    const count = Math.max(eff?.locationsList?.length || 0, qtyNum);
+    if (count >= 2) {
+      return POS_REF_OPTIONS.QTY_POS.text[lang].replace('{qty}', String(count));
+    }
+    return POS_REF_OPTIONS.MARKED.text[lang];
+  }
+  return '';
+}
+
 export function compileSubMediaClause(sub, lang = 'vi', libOrProject = null) {
   if (!sub || isEmptyActionLabel(sub)) return '';
   const labelDef = findActionLabelById(sub.actionLabelId, libOrProject);
@@ -262,16 +351,23 @@ export function compileSubMediaClause(sub, lang = 'vi', libOrProject = null) {
   const polObj = polMap[eff.polarityId] || polMap.NONE;
   const polarityText = polObj.text?.[lang] || '';
 
-  // Never emit BOM Part Code (partCode) inside operation Floating TextBox instructions;
-  // partCode is exclusively aggregated into the bottom BOM PN table.
+  const posText = resolveVisualPosText(sub, eff, lang);
+  const posAlreadyHasQty = /\b\d+\b/.test(posText) || /\d/.test(posText);
+
+  // Strictly enforce MOI 3-Zone Separation Law:
+  // - partCode  -> ONLY bottom BOM PN table (never in TextBox prose)
+  // - toolSpec  -> ONLY bottom Tool/Equipment Spec column (never in TextBox prose)
+  // - locations -> ONLY visual callouts on photo (prose uses clean `posText` like "tại 2 vị trí" / "tại vị trí đánh dấu vàng")
   const vars = {
-    locations: eff.locations,
+    locations: '',
+    posText,
     partCode: '',
-    partName: localizeTermForLang(eff.partName, lang),
-    qty: eff.qty,
+    partName: localizeTermForLang(eff.partName, lang, libOrProject),
+    // Avoid double-counting ("bắt 2 vít tại 2 vị trí" -> "bắt vít tại 2 vị trí")
+    qty: posAlreadyHasQty ? '' : eff.qty,
     polarityText,
-    toolName: localizeTermForLang(eff.toolName, lang),
-    toolSpec: eff.toolSpec
+    toolName: localizeTermForLang(eff.toolName, lang, libOrProject),
+    toolSpec: ''
   };
 
   const tpl = labelDef.templates?.[lang] || labelDef.templates?.vi || '';
